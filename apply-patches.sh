@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply the 10 LineageOS 22.2 upstream patches required for Lenovo P8 (TB-8703F).
+# Apply the 11 LineageOS 22.2 upstream patches required for Lenovo P8 (TB-8703F).
 # Usage: ./apply-patches.sh [/path/to/lineage-22.2-src] [--check]
 set -euo pipefail
 
@@ -20,6 +20,7 @@ declare -a MAP=(
   "hardware_interfaces:hardware/interfaces"
   "hardware_qcom-caf_msm8953_audio:hardware/qcom-caf/msm8953/audio"
   "hardware_qcom-caf_thermal-legacy-um:hardware/qcom-caf/thermal-legacy-um"
+  "hardware_qcom_wlan:hardware/qcom/wlan"
   "system_libhidl:system/libhidl"
   "vendor_lineage:vendor/lineage"
 )
@@ -45,4 +46,4 @@ for entry in "${MAP[@]}"; do
     fi
   done
 done
-echo "All 10 upstream patches processed cleanly."
+echo "All 11 upstream patches processed cleanly."

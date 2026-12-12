@@ -1,0 +1,44 @@
+From 59bff028226b3c8bed6517b18746aeaaf4df9776 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 12 Dec 2026 21:41:29 +0800
+Subject: [PATCH] p8-build74: guard clh NULL check to cld80211 path in
+ wifilogger_diag
+
+The !clh check was accidentally outside if (info->cldctx), rejecting every
+legacy NETLINK_USERSOCK (prima/WCN3680B) frame before clh = &wnl->clh is
+assigned and spamming E WifiHAL: Invalid data received from driver.
+
+Change-Id: I2cd732df26a518dc0fef2ee228fa849cf015cb6b
+---
+ legacy/qcwcn/wifi_hal/wifilogger_diag.cpp | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/legacy/qcwcn/wifi_hal/wifilogger_diag.cpp b/legacy/qcwcn/wifi_hal/wifilogger_diag.cpp
+index 09ac928..88fbe99 100644
+--- a/legacy/qcwcn/wifi_hal/wifilogger_diag.cpp
++++ b/legacy/qcwcn/wifi_hal/wifilogger_diag.cpp
+@@ -2676,6 +2676,10 @@ wifi_error diag_message_handler(hal_info *info, nl_msg *msg)
+                     clh = (tAniCLDHdr *)nla_data(tb_vendor[CLD80211_ATTR_DATA]);
+                 }
+             }
++            if (genlh->cmd != WLAN_NL_MSG_OEM && !clh) {
++                ALOGE("Invalid data received from driver");
++                return WIFI_ERROR_UNKNOWN;
++            }
+             if((info->wifihal_ctrl_sock.s > 0) && (genlh->cmd == WLAN_NL_MSG_OEM)) {
+                wifihal_ctrl_event_t *ctrl_evt;
+                wifihal_mon_sock_t *reg;
+@@ -2740,10 +2744,6 @@ wifi_error diag_message_handler(hal_info *info, nl_msg *msg)
+         cmd = wnl->nlh.nlmsg_type;
+     }
+ 
+-    if (!clh) {
+-         ALOGE("Invalid data received from driver");
+-         return WIFI_ERROR_UNKNOWN;
+-    }
+     /* Check nlmsg_type also to avoid processing unintended msgs */
+     if (cmd == ANI_NL_MSG_PUMAC) {
+         if (!info->cldctx) {
+-- 
+2.53.0
+
