@@ -1,0 +1,164 @@
+From e327e298978e890b2a58457ae7261c3ae1cc54d4 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 12 Dec 2026 23:33:32 +0800
+Subject: [PATCH] p8-build75: debounce non-idle physical refresh rate
+ downgrades in SurfaceFlinger
+
+Add opt-in debug.sf.refresh_rate_downgrade_delay_ms (default 0 / disabled) to debounce non-idle physical refresh rate downgrades (e.g. 90 -> 60 Hz) via a OneShotTimer while keeping upgrades, manual policy changes, and idle-timer downgrades immediate. Prevents 2 Hz VFP flicker during short-video + UI overlay playback on IPS panels.
+
+Change-Id: Ieef6a418599d33a07e0c9384157222b42e47aa2b
+---
+ .../surfaceflinger/Scheduler/Scheduler.cpp    | 53 ++++++++++++++++++-
+ services/surfaceflinger/Scheduler/Scheduler.h |  9 ++++
+ 2 files changed, 61 insertions(+), 1 deletion(-)
+
+diff --git a/services/surfaceflinger/Scheduler/Scheduler.cpp b/services/surfaceflinger/Scheduler/Scheduler.cpp
+index 4da76f6ecc..4d875b8ec9 100644
+--- a/services/surfaceflinger/Scheduler/Scheduler.cpp
++++ b/services/surfaceflinger/Scheduler/Scheduler.cpp
+@@ -76,6 +76,7 @@ Scheduler::~Scheduler() {
+     Impl::destroyVsync();
+ 
+     // Stop timers and wait for their threads to exit.
++    mDowngradeTimer.reset();
+     mDisplayPowerTimer.reset();
+     mTouchTimer.reset();
+ 
+@@ -113,6 +114,16 @@ void Scheduler::startTimers() {
+                 [this] { displayPowerTimerCallback(TimerState::Expired); });
+         mDisplayPowerTimer->start();
+     }
++
++    if (const int32_t millis =
++                base::GetIntProperty("debug.sf.refresh_rate_downgrade_delay_ms"s, 0);
++        millis > 0) {
++        mDowngradeDelay = std::chrono::milliseconds(millis);
++        mDowngradeTimer.emplace(
++                "DowngradeTimer", mDowngradeDelay, [] {},
++                [this] { downgradeTimerCallback(TimerState::Expired); });
++        mDowngradeTimer->start();
++    }
+ }
+ 
+ void Scheduler::setPacesetterDisplay(PhysicalDisplayId pacesetterId) {
+@@ -454,6 +465,7 @@ bool Scheduler::onDisplayModeChanged(PhysicalDisplayId displayId, const FrameRat
+             // Invalidate content based refresh rate selection so it could be calculated
+             // again for the new refresh rate.
+             mPolicy.contentRequirements.clear();
++            mPolicy.downgradePendingSince.reset();
+         }
+     }
+ 
+@@ -870,6 +882,17 @@ void Scheduler::displayPowerTimerCallback(TimerState state) {
+     SFTRACE_INT("ExpiredDisplayPowerTimer", static_cast<int>(state));
+ }
+ 
++void Scheduler::downgradeTimerCallback(TimerState state) {
++    if (state != TimerState::Expired) return;
++    uint64_t nextTick;
++    {
++        std::scoped_lock lock(mPolicyLock);
++        if (!mPolicy.downgradePendingSince) return;
++        nextTick = mPolicy.downgradeTick + 1;
++    }
++    applyPolicy(&Policy::downgradeTick, std::move(nextTick));
++}
++
+ void Scheduler::dump(utils::Dumper& dumper) const {
+     using namespace std::string_view_literals;
+ 
+@@ -892,6 +915,7 @@ void Scheduler::dump(utils::Dumper& dumper) const {
+         dumper.dump("layerHistory"sv, mLayerHistory.dump());
+         dumper.dump("touchTimer"sv, mTouchTimer.transform(&OneShotTimer::interval));
+         dumper.dump("displayPowerTimer"sv, mDisplayPowerTimer.transform(&OneShotTimer::interval));
++        dumper.dump("downgradeTimer"sv, mDowngradeTimer.transform(&OneShotTimer::interval));
+     }
+ 
+     mFrameRateOverrideMappings.dump(dumper);
+@@ -1138,7 +1162,8 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
+     GlobalSignals consideredSignals;
+ 
+     bool refreshRateChanged = false;
+-    bool frameRateOverridesChanged;
++    bool frameRateOverridesChanged = false;
++    bool armDowngradeTimer = false;
+ 
+     {
+         std::scoped_lock lock(mPolicyLock);
+@@ -1166,6 +1191,29 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
+                             .value();
+         }
+ 
++        // Debounce non-idle physical refresh rate downgrades (e.g. 90 -> 60 Hz) so rapid
++        // video/UI oscillation does not cause visible VFP flicker, while keeping upgrades,
++        // manual policy changes, and idle-timer downgrades immediate.
++        const bool isPhysicalDowngrade = mPolicy.modeOpt && modeOpt &&
++                modeOpt->modePtr->getId() != mPolicy.modeOpt->modePtr->getId() &&
++                modeOpt->modePtr->getVsyncRate().getValue() <
++                        mPolicy.modeOpt->modePtr->getVsyncRate().getValue();
++        if (mDowngradeTimer && isPhysicalDowngrade && !consideredSignals.idle) {
++            const auto now = std::chrono::steady_clock::now();
++            constexpr auto kTolerance = std::chrono::milliseconds(50);
++            if (!mPolicy.downgradePendingSince) {
++                mPolicy.downgradePendingSince = now;
++                armDowngradeTimer = true;
++                modeOpt = mPolicy.modeOpt;
++            } else if ((now - *mPolicy.downgradePendingSince) + kTolerance < mDowngradeDelay) {
++                modeOpt = mPolicy.modeOpt;
++            } else {
++                mPolicy.downgradePendingSince.reset();
++            }
++        } else {
++            mPolicy.downgradePendingSince.reset();
++        }
++
+         modeRequests.reserve(modeChoices.size());
+         for (auto& [id, choice] : modeChoices) {
+             modeRequests.emplace_back(
+@@ -1187,6 +1235,9 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
+             emitModeChangeIfNeeded();
+         }
+     }
++    if (armDowngradeTimer && mDowngradeTimer) {
++        mDowngradeTimer->reset();
++    }
+     if (refreshRateChanged) {
+         mSchedulerCallback.requestDisplayModes(std::move(modeRequests));
+     }
+diff --git a/services/surfaceflinger/Scheduler/Scheduler.h b/services/surfaceflinger/Scheduler/Scheduler.h
+index a2cdd460ca..3c0b9efb2e 100644
+--- a/services/surfaceflinger/Scheduler/Scheduler.h
++++ b/services/surfaceflinger/Scheduler/Scheduler.h
+@@ -372,6 +372,7 @@ private:
+     void idleTimerCallback(TimerState);
+     void touchTimerCallback(TimerState);
+     void displayPowerTimerCallback(TimerState);
++    void downgradeTimerCallback(TimerState);
+ 
+     // VsyncSchedule delegate.
+     void onHardwareVsyncRequest(PhysicalDisplayId, bool enable);
+@@ -496,6 +497,10 @@ private:
+     // Timer used to monitor display power mode.
+     ftl::Optional<OneShotTimer> mDisplayPowerTimer;
+ 
++    // Debounce timer for non-idle physical refresh rate downgrades (e.g. 90 -> 60 Hz).
++    ftl::Optional<OneShotTimer> mDowngradeTimer;
++    std::chrono::milliseconds mDowngradeDelay{0};
++
+     // Injected delay prior to compositing, for simulating jank.
+     float mPacesetterFrameDurationFractionToSkip GUARDED_BY(kMainThreadContext) = 0.f;
+ 
+@@ -589,6 +594,10 @@ private:
+ 
+         // Display mode of latest emitted event.
+         std::optional<FrameRateMode> emittedModeOpt;
++
++        // Timestamp when a non-idle physical refresh rate downgrade first became pending.
++        std::optional<std::chrono::steady_clock::time_point> downgradePendingSince;
++        uint64_t downgradeTick = 0;
+     } mPolicy GUARDED_BY(mPolicyLock);
+ 
+     std::mutex mChoreographerLock;
+-- 
+2.53.0
+

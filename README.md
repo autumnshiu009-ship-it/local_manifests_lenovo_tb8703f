@@ -4,7 +4,8 @@
 
 基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性：
 - **Android 15 / LineageOS 22.2**（Linux 4.9.337，Clang 19 编译，`CONFIG_CC_STACKPROTECTOR_STRONG=y` 强栈保护）
-- **真 60 Hz ↔ 90 Hz 动态双刷新率切换**（内核 MDSS VFP DFPS + splash 阶段冷锁 DSI PLL + HWC 2.1 双物理模式 + 设置「流畅画面」开关）
+- **真 60 Hz ↔ 90 Hz 动态双刷新率切换**（内核 MDSS VFP DFPS + splash 阶段冷锁 DSI PLL + HWC 2.1 双物理模式 + 3 秒静止降 60 Hz / 3 秒触控升 90 Hz / 2 秒物理降频防抖防抖音频闪 + 设置「流畅画面」开关）
+- **完整 USB HAL 1.3-basic（Micro-USB）**：使用 `android.hardware.usb@1.3-service.basic` 与修正的 RNDIS PID，Android 15「USB 偏好设置」文件传输（MTP）/ USB 网络共享 / MIDI / PTP 均可直接切换
 - **完整 AIDL Power & Thermal HAL**：采用 `power-libperfmgr`（`powerhint.json` CPU/GPU/SchedTune 调度）与 `thermal-legacy-um`（新增 APQ8053/MSM8953 传感器表 + `case-therm-adc` PM8953 VADC 热敏修复 + 15 段 `thermal-engine.conf` 温控）
 - **WiFi-only 彻底精简**：移除电话/IMS/CNE/DPM/qcrild/ATFWD/IPACM/失效 QTI perf 残留，修复 WCN3680B WiFi 配置与 3 GB RAM 内存/Dalvik 堆调优
 - **核心硬件可用**：WiFi、蓝牙（AIDL BT Audio）、GNSS、OMX 视频硬解、Widevine 1.4 HAL、前后相机、35/35 传感器、扬声器（Dolby DAP 防破音调音）与内置麦克风录音修复
@@ -21,7 +22,7 @@
 | `vendor/lenovo/TB8703N` | [android_vendor_lenovo_TB8703N](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_TB8703N) |
 | `vendor/lenovo/msm8953-common` | [android_vendor_lenovo_msm8953-common](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_msm8953-common) |
 
-另有 11 个极简上游补丁位于本仓库 [`patches/`](patches/)（涉及 `build/*`、`device/qcom/sepolicy-legacy-um`、`frameworks/base`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`system/libhidl`、`vendor/lineage`）。
+另有 13 个极简上游补丁（覆盖 12 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/*`、`device/qcom/sepolicy-legacy-um`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`system/libhidl`、`vendor/lineage`）。
 
 ---
 
@@ -37,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/autumnshiu009-ship-it/local_manifes
 repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 ```
 
-### 2. 应用 11 个上游补丁
+### 2. 应用 13 个上游补丁
 ```bash
 git clone https://github.com/autumnshiu009-ship-it/local_manifests_lenovo_tb8703f.git /tmp/p8-manifest
 /tmp/p8-manifest/apply-patches.sh "$PWD"
