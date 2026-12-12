@@ -35,7 +35,9 @@ for entry in "${MAP[@]}"; do
     if [ "$CHECK_ONLY" -eq 1 ]; then
       git -C "$target" apply --check "$p"
     else
-      if git -C "$target" apply --reverse --check "$p" >/dev/null 2>&1; then
+      subj="$(sed -n 's/^Subject: \[PATCH[^]]*\] //p' "$p" | head -n 1)"
+      if { [ -n "$subj" ] && git -C "$target" log -n 20 --format=%s | grep -Fqx "$subj"; } || \
+         git -C "$target" apply --reverse --check "$p" >/dev/null 2>&1; then
         echo "    already applied, skipping"
       else
         git -C "$target" am --3way "$p"
