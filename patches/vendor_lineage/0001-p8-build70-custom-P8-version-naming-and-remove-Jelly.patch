@@ -1,0 +1,87 @@
+From 4912dd6130ffd91419b525a28dfa0edb98c11834 Mon Sep 17 00:00:00 2001
+From: P8 build <p8-build@localhost>
+Date: Sat, 12 Dec 2026 10:43:43 +0800
+Subject: [PATCH] p8-build70: custom P8 version naming and remove Jelly browser
+
+Change-Id: I292180467b7e2039c582241a3cc3bbe8755a74d1
+---
+ build/tasks/bacon.mk |  2 +-
+ config/common.mk     |  8 ++++++--
+ config/version.mk    | 16 ++++++++++++++--
+ 3 files changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/build/tasks/bacon.mk b/build/tasks/bacon.mk
+index 272a4b8e..f5709482 100644
+--- a/build/tasks/bacon.mk
++++ b/build/tasks/bacon.mk
+@@ -16,7 +16,7 @@
+ # -----------------------------------------------------------------
+ # Lineage OTA update package
+ 
+-LINEAGE_TARGET_PACKAGE := $(PRODUCT_OUT)/lineage-$(LINEAGE_VERSION).zip
++LINEAGE_TARGET_PACKAGE := $(PRODUCT_OUT)/$(if $(P8_VERSION),$(P8_VERSION),lineage-$(LINEAGE_VERSION)).zip
+ 
+ SHA256 := prebuilts/build-tools/path/$(HOST_PREBUILT_TAG)/sha256sum
+ 
+diff --git a/config/common.mk b/config/common.mk
+index 5265427b..49ae96c3 100644
+--- a/config/common.mk
++++ b/config/common.mk
+@@ -129,8 +129,12 @@ PRODUCT_PACKAGES += \
+ # Lineage packages
+ ifeq ($(PRODUCT_IS_ATV),)
+ PRODUCT_PACKAGES += \
+-    ExactCalculator \
+-    Jelly
++    ExactCalculator
++# build59 (TB8703N): Jelly is intentionally not shipped. Via is preinstalled
++# from device/lenovo/msm8953-common/prebuilts/apps and is the only browser.
++# Note: a PRODUCT_PACKAGES filter-out in the device product makefile cannot
++# remove an inherited entry, because product list variables are expanded after
++# the product makefile is evaluated; remove it here at the source instead.
+ endif
+ 
+ ifeq ($(PRODUCT_IS_AUTOMOTIVE),)
+diff --git a/config/version.mk b/config/version.mk
+index a142fdb2..5c6e3781 100644
+--- a/config/version.mk
++++ b/config/version.mk
+@@ -1,6 +1,11 @@
+ PRODUCT_VERSION_MAJOR = 22
+ PRODUCT_VERSION_MINOR = 2
+ 
++# P8: 8703f 特供版命名（2026-12-09 owner 决定）：P8-8703f-YYYYMMDD（构建机本地日期）
++ifeq ($(P8_VERSION),)
++  P8_VERSION := P8-8703f-$(shell date +%Y%m%d)
++endif
++
+ ifeq ($(LINEAGE_VERSION_APPEND_TIME_OF_DAY),true)
+     LINEAGE_BUILD_DATE := $(shell date -u +%Y%m%d_%H%M%S)
+ else
+@@ -32,10 +37,10 @@ endif
+ LINEAGE_VERSION_SUFFIX := $(LINEAGE_BUILD_DATE)-$(LINEAGE_BUILDTYPE)$(LINEAGE_EXTRAVERSION)-$(LINEAGE_BUILD)
+ 
+ # Internal version
+-LINEAGE_VERSION := $(PRODUCT_VERSION_MAJOR).$(PRODUCT_VERSION_MINOR)-$(LINEAGE_VERSION_SUFFIX)
++LINEAGE_VERSION := $(P8_VERSION)
+ 
+ # Display version
+-LINEAGE_DISPLAY_VERSION := $(PRODUCT_VERSION_MAJOR)-$(LINEAGE_VERSION_SUFFIX)
++LINEAGE_DISPLAY_VERSION := $(P8_VERSION)
+ 
+ # LineageOS version properties
+ PRODUCT_SYSTEM_PROPERTIES += \
+@@ -43,3 +48,10 @@ PRODUCT_SYSTEM_PROPERTIES += \
+     ro.lineage.display.version=$(LINEAGE_DISPLAY_VERSION) \
+     ro.lineage.build.version=$(PRODUCT_VERSION_MAJOR).$(PRODUCT_VERSION_MINOR) \
+     ro.lineage.releasetype=$(LINEAGE_BUILDTYPE)
++
++# P8: 设置里「版本号」读 ro.build.display.id。本机 PRODUCT_FULL_TREBLE=false，
++# BOARD_PROPERTY_OVERRIDES_SPLIT_ENABLED 未启用，PRODUCT_PROPERTY_OVERRIDES
++# 会写入 system/build.prop（同文件内），post_process_props.py 的
++# override_optional_props 会用这个显式 = 覆盖 gen_build_prop.py 生成的
++# ro.build.display.id?=。
++PRODUCT_PROPERTY_OVERRIDES += ro.build.display.id=$(P8_VERSION)
+-- 
+2.53.0
+

@@ -1,0 +1,89 @@
+From 6b579f6a9b10ca9c008af91b21f8c764eec1c0e6 Mon Sep 17 00:00:00 2001
+From: P8 build <p8-build@localhost>
+Date: Sat, 12 Dec 2026 10:43:44 +0800
+Subject: [PATCH] p8-build70: China SettingsProvider defaults and WM
+ adjustments
+
+Change-Id: I0cf3eb87119dbdf73a37ad9495837fc2f09f8ecb
+---
+ .../SettingsProvider/res/values/defaults.xml     |  9 +++++++++
+ .../providers/settings/DatabaseHelper.java       |  8 ++++++++
+ .../com/android/server/wm/ActivityRecord.java    | 16 ++++++++++++++++
+ 3 files changed, 33 insertions(+)
+
+diff --git a/packages/SettingsProvider/res/values/defaults.xml b/packages/SettingsProvider/res/values/defaults.xml
+index 5ddf005d9468..d3214d75c1f4 100644
+--- a/packages/SettingsProvider/res/values/defaults.xml
++++ b/packages/SettingsProvider/res/values/defaults.xml
+@@ -28,6 +28,15 @@
+     <string name="def_satellite_mode_radios" translatable="false"></string>
+     <integer name="def_satellite_mode_enabled" translatable="false">0</integer>
+     <string name="def_bluetooth_disabled_profiles" translatable="false">0</string>
++
++    <!-- build59: China-reachable captive portal validation endpoints. These are
++         loaded into Settings.Global when the settings database is first
++         created, so a freshly reset device does not validate against the
++         unreachable connectivitycheck.gstatic.com / www.google.com URLs. The
++         init.p8.rc boot script re-applies the same values on every boot. -->
++    <string name="def_captive_portal_http_url" translatable="false">http://connect.rom.miui.com/generate_204</string>
++    <string name="def_captive_portal_https_url" translatable="false">https://connect.rom.miui.com/generate_204</string>
++    <string name="def_captive_portal_fallback_url" translatable="false">http://wifi.vivo.com.cn/generate_204</string>
+     <bool name="def_auto_time">true</bool>
+     <bool name="def_auto_time_zone">true</bool>
+     <bool name="def_accelerometer_rotation">false</bool>
+diff --git a/packages/SettingsProvider/src/com/android/providers/settings/DatabaseHelper.java b/packages/SettingsProvider/src/com/android/providers/settings/DatabaseHelper.java
+index 7da858bac7a2..3e923743621c 100644
+--- a/packages/SettingsProvider/src/com/android/providers/settings/DatabaseHelper.java
++++ b/packages/SettingsProvider/src/com/android/providers/settings/DatabaseHelper.java
+@@ -2362,6 +2362,14 @@ class DatabaseHelper extends SQLiteOpenHelper {
+             loadBooleanSetting(stmt, Settings.Global.NETSTATS_ENABLED,
+                     R.bool.def_netstats_enabled);
+ 
++            // build59: China-reachable captive portal validation endpoints.
++            loadStringSetting(stmt, Settings.Global.CAPTIVE_PORTAL_HTTP_URL,
++                    R.string.def_captive_portal_http_url);
++            loadStringSetting(stmt, Settings.Global.CAPTIVE_PORTAL_HTTPS_URL,
++                    R.string.def_captive_portal_https_url);
++            loadStringSetting(stmt, Settings.Global.CAPTIVE_PORTAL_FALLBACK_URL,
++                    R.string.def_captive_portal_fallback_url);
++
+             loadBooleanSetting(stmt, Settings.Global.USB_MASS_STORAGE_ENABLED,
+                     R.bool.def_usb_mass_storage_enabled);
+ 
+diff --git a/services/core/java/com/android/server/wm/ActivityRecord.java b/services/core/java/com/android/server/wm/ActivityRecord.java
+index f16a65826041..36e9e48ec1a9 100644
+--- a/services/core/java/com/android/server/wm/ActivityRecord.java
++++ b/services/core/java/com/android/server/wm/ActivityRecord.java
+@@ -426,6 +426,15 @@ final class ActivityRecord extends WindowToken implements WindowManagerService.A
+     private static final String TAG_USER_LEAVING = TAG + POSTFIX_USER_LEAVING;
+     private static final String TAG_VISIBILITY = TAG + POSTFIX_VISIBILITY;
+ 
++    /**
++     * build60: Douyin (com.ss.android.ugc.aweme) declares most of its activities
++     * with SCREEN_ORIENTATION_NOSENSOR, so the tablet cannot rotate between the
++     * two landscape orientations. Force sensor landscape by package name at the
++     * window-manager orientation layer; this keeps the APK signature (and
++     * therefore app updates) intact.
++     */
++    private static final String PACKAGE_NAME_DOUYIN = "com.ss.android.ugc.aweme";
++
+     private static final String ATTR_ID = "id";
+     private static final String TAG_INTENT = "intent";
+     private static final String ATTR_USERID = "user_id";
+@@ -8306,6 +8315,13 @@ final class ActivityRecord extends WindowToken implements WindowManagerService.A
+     @Override
+     @ActivityInfo.ScreenOrientation
+     protected int getOverrideOrientation() {
++        // build60: force Douyin to sensor landscape. This single hook is used by
++        // the initial launch (constructor calls setOverrideOrientation), runtime
++        // Activity.setRequestedOrientation (WindowContainer#setOrientation reads
++        // getOverrideOrientation), and configuration requests.
++        if (PACKAGE_NAME_DOUYIN.equals(packageName)) {
++            return ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
++        }
+         int candidateOrientation = super.getOverrideOrientation();
+         if (isRestrictedFixedOrientation(candidateOrientation)) {
+             candidateOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+-- 
+2.53.0
+

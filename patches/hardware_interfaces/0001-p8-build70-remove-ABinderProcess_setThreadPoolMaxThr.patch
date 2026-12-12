@@ -1,0 +1,29 @@
+From 754f8706b1cba0b9349de571ecd6d40e7fc8e36d Mon Sep 17 00:00:00 2001
+From: P8 build <p8-build@localhost>
+Date: Sat, 12 Dec 2026 10:43:44 +0800
+Subject: [PATCH] p8-build70: remove
+ ABinderProcess_setThreadPoolMaxThreadCount(1) in audio HIDL service
+
+Change-Id: Iaf59b645ccca0034eb7d2a51d392d3f4e82c085c
+---
+ audio/common/all-versions/default/service/service.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/audio/common/all-versions/default/service/service.cpp b/audio/common/all-versions/default/service/service.cpp
+index 1557a9505d..c79d9d0201 100644
+--- a/audio/common/all-versions/default/service/service.cpp
++++ b/audio/common/all-versions/default/service/service.cpp
+@@ -80,7 +80,9 @@ int main(int /* argc */, char* /* argv */ []) {
+         ::android::ProcessState::self()->startThreadPool();
+     }
+ 
+-    ABinderProcess_setThreadPoolMaxThreadCount(1);
++    // Android 15 libbinder rejects shrinking the pool after it started; the
++    // vndservicemanager branch above already calls startThreadPool(). Just
++    // start the pool with its default size.
+     ABinderProcess_startThreadPool();
+ 
+     const int32_t defaultValue = -1;
+-- 
+2.53.0
+

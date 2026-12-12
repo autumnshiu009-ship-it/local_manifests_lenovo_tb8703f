@@ -1,0 +1,27 @@
+From 38c07e53183d48ed3f1d1e425704253f35b9532c Mon Sep 17 00:00:00 2001
+From: P8 build <p8-build@localhost>
+Date: Sat, 12 Dec 2026 10:43:43 +0800
+Subject: [PATCH] p8-build70: pass GOMEMLIMIT=7GiB through env -i for
+ soong_build
+
+Change-Id: I3e3d2c4bebb4d0ac46db352608c9be7433718532
+---
+ bootstrap/bootstrap.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/bootstrap/bootstrap.go b/bootstrap/bootstrap.go
+index 223742e..195b4c3 100644
+--- a/bootstrap/bootstrap.go
++++ b/bootstrap/bootstrap.go
+@@ -130,7 +130,7 @@ var (
+ 			Command: `cd "$$(dirname "$builder")" && ` +
+ 				`BUILDER="$$PWD/$$(basename "$builder")" && ` +
+ 				`cd / && ` +
+-				`env -i $env "$$BUILDER" ` +
++				`env -i $env GOMEMLIMIT=7GiB "$$BUILDER" ` +
+ 				`    --top "$$TOP" ` +
+ 				`    --soong_out "$soongOutDir" ` +
+ 				`    --out "$outDir" ` +
+-- 
+2.53.0
+

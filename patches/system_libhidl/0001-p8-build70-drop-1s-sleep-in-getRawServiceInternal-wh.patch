@@ -1,0 +1,32 @@
+From 9a61d9c07b5c1a6866414e4f6c11b1c8aa1d1c35 Mon Sep 17 00:00:00 2001
+From: P8 build <p8-build@localhost>
+Date: Sat, 12 Dec 2026 10:43:44 +0800
+Subject: [PATCH] p8-build70: drop 1s sleep in getRawServiceInternal when VINTF
+ is not enforced
+
+Change-Id: Ib482981d4a139ca0f42cefb088874cd74a126753
+---
+ transport/ServiceManagement.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/transport/ServiceManagement.cpp b/transport/ServiceManagement.cpp
+index b5e02df..a18de71 100644
+--- a/transport/ServiceManagement.cpp
++++ b/transport/ServiceManagement.cpp
+@@ -934,7 +934,12 @@ sp<::android::hidl::base::V1_0::IBase> getRawServiceInternal(const std::string&
+               "enable PRODUCT_ENFORCE_VINTF_MANIFEST on this device (this is also enabled by "
+               "PRODUCT_FULL_TREBLE). PRODUCT_ENFORCE_VINTF_MANIFEST will ensure that no race "
+               "condition is possible here.");
+-        sleep(1);
++        // NOTE (TB8703F bring-up): do NOT sleep(1) here. Android 15's Bluetooth
++        // GD stack runs in a 1s alarm around getService(); an unconditional 1s
++        // delay on non-VINTF-enforced builds makes every com.android.bluetooth
++        // startup abort with "Unable to get a Bluetooth service after 1000ms".
++        // The retry loop below still waits for services that are declared in
++        // the VINTF manifest, so dropping the blanket delay is safe.
+     }
+ 
+     for (int tries = 0; !getStub && (vintfHwbinder || vintfLegacy); tries++) {
+-- 
+2.53.0
+

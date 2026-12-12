@@ -1,0 +1,26 @@
+From 13f4d43551cce96a0592337371e8f9bbb149688c Mon Sep 17 00:00:00 2001
+From: P8 build <p8-build@localhost>
+Date: Sat, 12 Dec 2026 10:43:44 +0800
+Subject: [PATCH] p8-build70: remove
+ ABinderProcess_setThreadPoolMaxThreadCount(0) in power_policy_launcher
+
+Change-Id: Ibb8455822edf272bcfa81b498448c2dfdc94a2c0
+---
+ hal/audio_extn/power_policy_launcher.cpp | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/hal/audio_extn/power_policy_launcher.cpp b/hal/audio_extn/power_policy_launcher.cpp
+index a85f30cb32..0e3ddc25d8 100644
+--- a/hal/audio_extn/power_policy_launcher.cpp
++++ b/hal/audio_extn/power_policy_launcher.cpp
+@@ -36,7 +36,6 @@ extern "C" {
+ 
+     int launchPowerPolicyClient() {
+         ALOGD("%s: power policy launcher called", __func__);
+-        ABinderProcess_setThreadPoolMaxThreadCount(0);
+         std::shared_ptr<PowerPolicyClient> powerPolicyClient =
+                 ::ndk::SharedRefBase::make<PowerPolicyClient>();
+         ALOGD("%s:Instantiating power policy client from launcher", __func__);
+-- 
+2.53.0
+

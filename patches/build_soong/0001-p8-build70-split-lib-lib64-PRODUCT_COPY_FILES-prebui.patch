@@ -1,0 +1,67 @@
+From 1c05120a08af87dc79ed6e55a6bf253ba683aa65 Mon Sep 17 00:00:00 2001
+From: P8 build <p8-build@localhost>
+Date: Sat, 12 Dec 2026 10:43:43 +0800
+Subject: [PATCH] p8-build70: split lib/lib64 PRODUCT_COPY_FILES prebuilt
+ factories (ColorOS boot-jar entries reverted)
+
+Change-Id: Iea906c0554dea7a7b02edb0aa661fb5c4a74cecf
+---
+ etc/prebuilt_etc.go               | 26 ++++++++++++++++++++++++++
+ fsgen/prebuilt_etc_modules_gen.go |  4 ++--
+ 2 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/etc/prebuilt_etc.go b/etc/prebuilt_etc.go
+index c7935d3ca..2f37b0827 100644
+--- a/etc/prebuilt_etc.go
++++ b/etc/prebuilt_etc.go
+@@ -853,6 +853,32 @@ func PrebuiltRenderScriptBitcodeFactory() android.Module {
+ 	return module
+ }
+ 
++// prebuilt_lib installs a file into <partition>/lib (not lib64), used by
++// PRODUCT_COPY_FILES entries whose destination is .../lib/.
++// AOSP's PrebuiltRenderScriptBitcodeFactory builds both 32-bit and 64-bit
++// variants and redirects the 64-bit one to lib64, which makes a
++// PRODUCT_COPY_FILES pair (src/lib/foo.so and src/lib64/foo.so) both land on
++// lib64/foo.so and fail with "packaging conflict". Splitting the factory by
++// destination directory keeps each entry on its intended path.
++func PrebuiltLibFactory() android.Module {
++	module := &PrebuiltEtc{}
++	InitPrebuiltEtcModule(module, "lib")
++	// This module is device-only
++	android.InitAndroidArchModule(module, android.DeviceSupported, android.MultilibCommon)
++	android.InitDefaultableModule(module)
++	return module
++}
++
++// prebuilt_lib64 installs a file into <partition>/lib64.
++func PrebuiltLib64Factory() android.Module {
++	module := &PrebuiltEtc{}
++	InitPrebuiltEtcModule(module, "lib64")
++	// This module is device-only
++	android.InitAndroidArchModule(module, android.DeviceSupported, android.MultilibCommon)
++	android.InitDefaultableModule(module)
++	return module
++}
++
+ // prebuilt_rfsa installs a firmware file that will be available through Qualcomm's RFSA
+ // to the <partition>/lib/rfsa directory.
+ func PrebuiltRFSAFactory() android.Module {
+diff --git a/fsgen/prebuilt_etc_modules_gen.go b/fsgen/prebuilt_etc_modules_gen.go
+index e4bb07cd3..5bdce58eb 100644
+--- a/fsgen/prebuilt_etc_modules_gen.go
++++ b/fsgen/prebuilt_etc_modules_gen.go
+@@ -202,8 +202,8 @@ var (
+ 		"first_stage_ramdisk": etc.PrebuiltFirstStageRamdiskFactory,
+ 		"fonts":               etc.PrebuiltFontFactory,
+ 		"framework":           etc.PrebuiltFrameworkFactory,
+-		"lib":                 etc.PrebuiltRenderScriptBitcodeFactory,
+-		"lib64":               etc.PrebuiltRenderScriptBitcodeFactory,
++		"lib":                 etc.PrebuiltLibFactory,
++		"lib64":               etc.PrebuiltLib64Factory,
+ 		"lib/rfsa":            etc.PrebuiltRFSAFactory,
+ 		"media":               etc.PrebuiltMediaFactory,
+ 		"odm":                 etc.PrebuiltOdmFactory,
+-- 
+2.53.0
+

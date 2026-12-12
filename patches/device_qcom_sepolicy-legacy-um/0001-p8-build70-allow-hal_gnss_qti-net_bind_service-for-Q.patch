@@ -1,0 +1,30 @@
+From ee1aa82043791f8e459d8922073f345ca2f5954e Mon Sep 17 00:00:00 2001
+From: P8 build <p8-build@localhost>
+Date: Sat, 12 Dec 2026 10:43:43 +0800
+Subject: [PATCH] p8-build70: allow hal_gnss_qti net_bind_service for QMI
+ AF_MSM_IPC
+
+Change-Id: Id65ceeceeaf790f50d761e6bc5ab88d7233dcc21
+---
+ legacy/vendor/common/hal_gnss_qti.te | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/legacy/vendor/common/hal_gnss_qti.te b/legacy/vendor/common/hal_gnss_qti.te
+index 26864353..eda4e570 100644
+--- a/legacy/vendor/common/hal_gnss_qti.te
++++ b/legacy/vendor/common/hal_gnss_qti.te
+@@ -35,6 +35,11 @@ hal_server_domain(hal_gnss_qti, hal_gnss)
+ hal_client_domain(hal_gnss_qti, hal_health)
+ 
+ allow hal_gnss_qti location_data_file:dir r_dir_perms;
++
++# GNSS QMI：Loc_hal_worker 需要 bind AF_MSM_IPC 端口，内核
++# check_permissions() 要求 CAP_NET_RAW 或 CAP_NET_BIND_SERVICE。
++# 与 init rc 中 gnss_service 的 capabilities NET_BIND_SERVICE 配套。
++allow hal_gnss_qti self:capability net_bind_service;
+ allow hal_gnss location_data_file:file create_file_perms;
+ allow hal_gnss location_socket:sock_file create_file_perms;
+ allow hal_gnss location_socket:dir rw_dir_perms;
+-- 
+2.53.0
+
