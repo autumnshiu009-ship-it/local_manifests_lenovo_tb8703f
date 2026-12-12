@@ -1,14 +1,16 @@
-# Lenovo P8 (TB-8703F) — LineageOS 22.2 (Android 15) Source Manifest & Patches
+# Lenovo P8 (TB-8703F / TB-8703N) — LineageOS 22.2 (Android 15) Source Manifest & Patches
 
-联想 P8（`TB-8703F`，WiFi-only，APQ8053 / MSM8953，3 GB RAM / 16 GB eMMC，锁 Bootloader）的 **LineageOS 22.2（Android 15）** 完整可复现源码清单、上游补丁与构建/刷机脚本。
+联想 P8（`TB-8703F` APQ8053 Wi-Fi 版 / `TB-8703N` MSM8953 LTE 版，3 GB RAM / 16 GB eMMC，锁 Bootloader）的 **LineageOS 22.2（Android 15）** 完整可复现源码清单、上游补丁与构建/刷机/TWRP 补签脚本。
 
-基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性：
+基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build77）：
 - **Android 15 / LineageOS 22.2**（Linux 4.9.337，Clang 19 编译，`CONFIG_CC_STACKPROTECTOR_STRONG=y` 强栈保护）
-- **真 60 Hz ↔ 90 Hz 动态双刷新率切换**（内核 MDSS VFP DFPS + splash 阶段冷锁 DSI PLL + HWC 2.1 双物理模式 + 3 秒静止降 60 Hz / 3 秒触控升 90 Hz / 2 秒物理降频防抖防抖音频闪 + 设置「流畅画面」开关）
-- **完整 USB HAL 1.3-basic（Micro-USB）**：使用 `android.hardware.usb@1.3-service.basic` 与修正的 RNDIS PID，Android 15「USB 偏好设置」文件传输（MTP）/ USB 网络共享 / MIDI / PTP 均可直接切换
-- **完整 AIDL Power & Thermal HAL**：采用 `power-libperfmgr`（`powerhint.json` CPU/GPU/SchedTune 调度）与 `thermal-legacy-um`（新增 APQ8053/MSM8953 传感器表 + `case-therm-adc` PM8953 VADC 热敏修复 + 15 段 `thermal-engine.conf` 温控）
-- **WiFi-only 彻底精简**：移除电话/IMS/CNE/DPM/qcrild/ATFWD/IPACM/失效 QTI perf 残留，修复 WCN3680B WiFi 配置与 3 GB RAM 内存/Dalvik 堆调优
-- **核心硬件可用**：WiFi、蓝牙（AIDL BT Audio）、GNSS、OMX 视频硬解、Widevine 1.4 HAL、前后相机、35/35 传感器、扬声器（Dolby DAP 防破音调音）与内置麦克风录音修复
+- **8703F / 8703N 双机型统一兼容**：完整保留双设备树与 8703N 电话/短信/LTE/IMS/CNE/DPM/IPA 组件，通过 `move_files.sh`、`init_msm8953` 与 `init.p8.rc` 按 `ro.boot.baseband=apq/msm` 自动区分（8703F 保持零 `ALLOW_DATA` 重试）
+- **内核内置 KernelSU-Next 4.9.337 Root**：内置 `KernelSU-Next v3.4.2-legacy`（UAPI 5，Manual Hook，修复 Linux 4.9 `avc_ss_reset` `seqno=0` 缓存失效隐患，`SELinux Enforcing` 0 AVC 拒绝），预置官方 Manager v3.4.2 用户应用
+- **内置 Android 15 原生网络定位与 GPS 修复**：新增开源系统特权服务 `P8NetworkLocation`（`gs-loc-cn.apple.com` 多 Wi-Fi BSSID 加权室内定位 ~21 m + `BigDataCloud` 中文逆地理编码与 IP 兜底，零 GMS / 零 API Key），并修复 P8 2016 基带 `GPS_LOCK=0`、`XTRA2`（`xtra2.bin` + `XTRA_VERSION_CHECK=2`）、`ntp.aliyun.com` 与 `supl.qxwz.com`
+- **真 60 Hz ↔ 90 Hz 动态双刷新率切换**：内核 MDSS VFP DFPS + splash 阶段冷锁 DSI PLL + HWC 2.1 双物理模式 + 3 秒静止降 60 Hz / 3 秒触控升 90 Hz / 2 秒物理降频防抖（消除抖音短视频 60↔90 频闪）+ 设置「流畅画面」开关
+- **完整 USB HAL 1.3-basic（Micro-USB）**：使用 `android.hardware.usb@1.3-service.basic` 与修正的 RNDIS PID，Android 15「USB 偏好设置」MTP / RNDIS / MIDI / PTP 全部可切换
+- **完整 AIDL Power & Thermal HAL**：`power-libperfmgr` + `thermal-legacy-um`（MSM8953/APQ8053 传感器表 + `case-therm-adc` PM8953 VADC 热敏修复 + 15 段 `thermal-engine.conf`）
+- **配套修复版 `Sign Boot` TWRP 工具链**：提供 `scripts/fix_boot_sign.sh`、`scripts/p8-build-twrp-signboot.sh` 与修复零填充 `sig_off` 缺陷的 `scripts/p8-boot-artifacts.sh`
 
 ---
 
@@ -22,7 +24,7 @@
 | `vendor/lenovo/TB8703N` | [android_vendor_lenovo_TB8703N](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_TB8703N) |
 | `vendor/lenovo/msm8953-common` | [android_vendor_lenovo_msm8953-common](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_msm8953-common) |
 
-另有 13 个极简上游补丁（覆盖 12 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/*`、`device/qcom/sepolicy-legacy-um`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`system/libhidl`、`vendor/lineage`）。
+另有 13 个极简上游补丁（覆盖 11 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`system/libhidl`、`vendor/lineage`）。
 
 ---
 
@@ -59,13 +61,13 @@ mka bacon -j4
 ```
 
 ### 5. 锁 BL 设备追加原厂 `boot.sig` 并刷机
-> **重要**：联想 P8 锁 BL 机器严禁直接刷未追加原厂 1,320 B `boot.sig` 的 `boot.img`，且禁止刷 boot 级 Magisk（实测进 900e）。请从自己的官方固件或备份中提取 `boot.sig`，配合 `scripts/p8-boot-artifacts.sh` 生成签名 boot 后，用 `scripts/p8-flash.sh` 在 TWRP 中刷入：
+> **重要**：联想 P8 锁 BL 机器严禁直接刷未追加原厂 1,320 B `boot.sig` 的 `boot.img`（`aboot` 在头部 `sig_off` 处校验 ASN.1 `0x30`，缺签或零填充错位将进 900E）。请从官方固件/备份提取 `boot.sig`（经验证 8703F 与 8703N `boot.sig` 逐字节一致），配合 `scripts/p8-boot-artifacts.sh` 生成签名 boot（或在打包好的 `Sign Boot` TWRP 中点击 `Advanced → Sign Boot`）：
 ```bash
 # 生成 boot-signed-<tag>.img（请指定你自己的 BOOT_SIG 路径）
-BOOT_SIG=/path/to/boot.sig ./scripts/p8-boot-artifacts.sh <tag> out/target/product/TB8703F/P8-8703f-*.zip
+BOOT_SIG=/path/to/boot.sig ./scripts/p8-boot-artifacts.sh <tag> out/target/product/TB8703F/P8-8703-*.zip
 
 # TWRP 下安全分块校验刷机（首次刷机或跨签名需追加 --wipe-data）
-./scripts/p8-flash.sh rom out/target/product/TB8703F/P8-8703f-*.zip out/boot-signed-<tag>.img --reboot
+./scripts/p8-flash.sh rom out/target/product/TB8703F/P8-8703-*.zip out/boot-signed-<tag>.img --reboot
 ```
 
 ## 致谢

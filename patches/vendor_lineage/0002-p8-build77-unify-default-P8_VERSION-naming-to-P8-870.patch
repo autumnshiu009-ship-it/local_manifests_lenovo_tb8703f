@@ -1,0 +1,30 @@
+From e14b981da49629961b8526cbe8c1f3c2a72410da Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sun, 13 Dec 2026 06:14:15 +0800
+Subject: [PATCH] p8-build77: unify default P8_VERSION naming to
+ P8-8703-YYYYMMDD
+
+Change-Id: Iebf3ce009022d56acda5345ccc504a934bb93918
+---
+ config/version.mk | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/config/version.mk b/config/version.mk
+index 5c6e3781..aee49306 100644
+--- a/config/version.mk
++++ b/config/version.mk
+@@ -1,9 +1,9 @@
+ PRODUCT_VERSION_MAJOR = 22
+ PRODUCT_VERSION_MINOR = 2
+ 
+-# P8: 8703f 特供版命名（2026-12-09 owner 决定）：P8-8703f-YYYYMMDD（构建机本地日期）
++# P8: 统一兼容版命名（8703F WiFi + 8703N LTE）：P8-8703-YYYYMMDD（构建机本地日期，可通过环境变量 P8_VERSION 覆盖）
+ ifeq ($(P8_VERSION),)
+-  P8_VERSION := P8-8703f-$(shell date +%Y%m%d)
++  P8_VERSION := P8-8703-$(shell date +%Y%m%d)
+ endif
+ 
+ ifeq ($(LINEAGE_VERSION_APPEND_TIME_OF_DAY),true)
+-- 
+2.53.0
+

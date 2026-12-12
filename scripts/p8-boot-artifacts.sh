@@ -86,6 +86,11 @@ size() { stat -c%s "$1"; }
 
 # Parse and validate the AOSP boot header. Prints shell assignments; values
 # are numeric and come from the header, not from arbitrary image bytes.
+# SIG_OFF is the offset aboot reads boot.sig from:
+#   page_size * (1 + ceil(kernel/page) + ceil(ramdisk/page)
+#                    + ceil(second/page) + ceil(dt/page))
+# For header v0 the u32 at offset 40 is both AOSP's header_version (must be 0
+# here) and aboot's dt_size.
 parse_boot_header() {
     python3 - "$1" <<'PY'
 import struct
@@ -99,6 +104,7 @@ if data[:8] != b"ANDROID!":
     sys.exit("missing ANDROID! magic")
 kernel_size = struct.unpack_from("<I", data, 8)[0]
 ramdisk_size = struct.unpack_from("<I", data, 16)[0]
+second_size = struct.unpack_from("<I", data, 24)[0]
 page_size = struct.unpack_from("<I", data, 36)[0]
 header_version = struct.unpack_from("<I", data, 40)[0]
 if header_version != 0:
@@ -110,12 +116,33 @@ if ramdisk_size == 0:
 ramdisk_off = page_size + ((kernel_size + page_size - 1) // page_size) * page_size
 if data[ramdisk_off:ramdisk_off + 2] != b"\x1f\x8b":
     sys.exit(f"ramdisk at {ramdisk_off} is not gzip")
+pages = lambda n: (n + page_size - 1) // page_size
+sig_page = 1 + pages(kernel_size) + pages(ramdisk_size) + pages(second_size) + pages(header_version)
 print(f"KERNEL_SIZE={kernel_size}")
 print(f"RAMDISK_SIZE={ramdisk_size}")
+print(f"SECOND_SIZE={second_size}")
 print(f"PAGE_SIZE={page_size}")
 print(f"HEADER_VERSION={header_version}")
 print(f"RAMDISK_OFFSET={ramdisk_off}")
+print(f"SIG_PAGE={sig_page}")
+print(f"SIG_OFF={sig_page * page_size}")
 PY
+}
+
+# Assert that boot.sig sits exactly at aboot's sig_off in <img>, with nothing
+# before it and no zero padding gap: aboot reads one page at sig_off and
+# expects the DER header 30 82 05 24 there.
+verify_boot_sig() {
+    local img=$1 off=$2 sig=$3
+    local prefix
+    [ "$(size "$img")" -eq $((off + 1320)) ] \
+        || die "$(basename "$img") size $(size "$img") != sig_off($off) + 1320"
+    cmp -n 1320 -i "$off":0 "$img" "$sig" \
+        || die "$(basename "$img") boot.sig is not at sig_off $off"
+    prefix=$(dd if="$img" bs=1 skip="$off" count=4 2>/dev/null \
+        | od -A n -t x1 | tr -d '[:space:]')
+    [ "$prefix" = "30820524" ] \
+        || die "$(basename "$img") bytes at sig_off $off start with '$prefix', expected 30820524"
 }
 
 # Read a KEY=VALUE line from the device-derived patch config without executing
@@ -146,7 +173,8 @@ BOOT_SIZE=$(size "$BOOT_IMG")
 BOOT_SHA=$(sha256 "$BOOT_IMG")
 HDR=$(parse_boot_header "$BOOT_IMG") || die "invalid boot.img header"
 eval "$HDR"
-log "boot.img: size=$BOOT_SIZE sha256=$BOOT_SHA header=v$HEADER_VERSION page=$PAGE_SIZE kernel=$KERNEL_SIZE ramdisk=$RAMDISK_SIZE"
+BOOT_SIG_OFF=$SIG_OFF
+log "boot.img: size=$BOOT_SIZE sha256=$BOOT_SHA header=v$HEADER_VERSION page=$PAGE_SIZE kernel=$KERNEL_SIZE ramdisk=$RAMDISK_SIZE sig_off=$BOOT_SIG_OFF"
 
 [ "$BOOT_SIZE" -lt "$MAGISK_PATCHED_MAX_SIZE" ] \
     || die "boot.img size $BOOT_SIZE >= stock boot.sig authenticated limit $MAGISK_PATCHED_MAX_SIZE"
@@ -160,14 +188,20 @@ log "boot.img: size=$BOOT_SIZE sha256=$BOOT_SHA header=v$HEADER_VERSION page=$PA
 
 SIGNED_TMP=$WORK/boot-signed-$BUILD.img
 SIGNED=$OUT_DIR/boot-signed-$BUILD.img
+# aboot reads boot.sig at exactly this offset.  The unsigned OTA boot.img must
+# end there (mkbootimg pads to page_size, and SIG_OFF is page-aligned); if a
+# future header change ever moved SIG_OFF this fails loudly instead of
+# producing an image that asserts in aboot and reboots to 900E.
+[ "$BOOT_SIZE" -eq "$BOOT_SIG_OFF" ] \
+    || die "boot.img size $BOOT_SIZE != aboot sig_off $BOOT_SIG_OFF (header/size mismatch)"
 cat "$BOOT_IMG" "$BOOT_SIG" > "$SIGNED_TMP"
 SIGNED_SIZE=$(size "$SIGNED_TMP")
 [ "$SIGNED_SIZE" -eq $((BOOT_SIZE + 1320)) ] || die "signed boot total size mismatch"
 [ "$SIGNED_SIZE" -le "$BOOT_PARTITION_MAX_SIZE" ] || die "signed boot size $SIGNED_SIZE > boot partition max $BOOT_PARTITION_MAX_SIZE"
-tail -c 1320 "$SIGNED_TMP" | cmp -s - "$BOOT_SIG" || die "signed boot tail != boot.sig"
+verify_boot_sig "$SIGNED_TMP" "$BOOT_SIG_OFF" "$BOOT_SIG"
 SIGNED_SHA=$(sha256 "$SIGNED_TMP")
 mv -f "$SIGNED_TMP" "$SIGNED"
-log "wrote $SIGNED size=$SIGNED_SIZE sha256=$SIGNED_SHA"
+log "wrote $SIGNED size=$SIGNED_SIZE sha256=$SIGNED_SHA sig_off=$BOOT_SIG_OFF"
 
 MANIFEST=$OUT_DIR/boot-$BUILD-manifest.txt
 MANIFEST_TMP=$WORK/boot-$BUILD-manifest.txt
@@ -190,6 +224,7 @@ record "page_size=$PAGE_SIZE"
 record "kernel_size=$KERNEL_SIZE"
 record "ramdisk_size=$RAMDISK_SIZE"
 record "ramdisk_offset=$RAMDISK_OFFSET"
+record "sig_off=$BOOT_SIG_OFF"
 record "boot_sig=$BOOT_SIG"
 record "boot_sig_size=$(size "$BOOT_SIG")"
 record "boot_sig_sha256=$(sha256 "$BOOT_SIG")"
@@ -306,7 +341,8 @@ PATCHED_SIZE=$(size "$PATCHED")
     || die "patched boot size $PATCHED_SIZE >= boot partition"
 HDR=$(parse_boot_header "$PATCHED") || die "patched boot header invalid"
 eval "$HDR"
-log "patched boot: size=$PATCHED_SIZE header=v$HEADER_VERSION page=$PAGE_SIZE kernel=$KERNEL_SIZE ramdisk=$RAMDISK_SIZE"
+PATCHED_SIG_OFF=$SIG_OFF
+log "patched boot: size=$PATCHED_SIZE header=v$HEADER_VERSION page=$PAGE_SIZE kernel=$KERNEL_SIZE ramdisk=$RAMDISK_SIZE sig_off=$PATCHED_SIG_OFF"
 
 # Prove the patched prefix can be unpacked by the same host tool.
 CHECK=$WORK/check
@@ -320,16 +356,25 @@ PATCHED_TMP=$WORK/boot-magisk-$BUILD.img
 PATCHED_OUT=$OUT_DIR/boot-magisk-$BUILD.img
 cp "$PATCHED" "$PATCHED_TMP"
 
+# magiskboot pads its output with zeros up to the original image size (or the
+# next page).  Appending boot.sig to the padded file would hide the signature
+# behind that padding where aboot cannot find it, so slice the patched image
+# to the exact sig_off of its own header first.  Any bytes from sig_off on are
+# padding and are intentionally discarded.
+PATCHED_PADDING=$((PATCHED_SIZE - PATCHED_SIG_OFF))
+[ "$PATCHED_PADDING" -ge 0 ] \
+    || die "patched size $PATCHED_SIZE < sig_off $PATCHED_SIG_OFF"
+
 SIGNED_MAGISK_TMP=$WORK/boot-signed-magisk-$BUILD.img
 SIGNED_MAGISK=$OUT_DIR/boot-signed-magisk-$BUILD.img
-cat "$PATCHED" "$BOOT_SIG" > "$SIGNED_MAGISK_TMP"
+head -c "$PATCHED_SIG_OFF" "$PATCHED" > "$SIGNED_MAGISK_TMP"
+cat "$BOOT_SIG" >> "$SIGNED_MAGISK_TMP"
 SIGNED_MAGISK_SIZE=$(size "$SIGNED_MAGISK_TMP")
-[ "$SIGNED_MAGISK_SIZE" -eq $((PATCHED_SIZE + 1320)) ] \
+[ "$SIGNED_MAGISK_SIZE" -eq $((PATCHED_SIG_OFF + 1320)) ] \
     || die "signed magisk boot total size mismatch"
 [ "$SIGNED_MAGISK_SIZE" -le "$BOOT_PARTITION_MAX_SIZE" ] \
     || die "signed magisk boot size $SIGNED_MAGISK_SIZE > boot partition max $BOOT_PARTITION_MAX_SIZE"
-tail -c 1320 "$SIGNED_MAGISK_TMP" | cmp -s - "$BOOT_SIG" \
-    || die "signed magisk boot tail != boot.sig"
+verify_boot_sig "$SIGNED_MAGISK_TMP" "$PATCHED_SIG_OFF" "$BOOT_SIG"
 
 PATCHED_OUT_SHA=$(sha256 "$PATCHED_TMP")
 SIGNED_MAGISK_SHA=$(sha256 "$SIGNED_MAGISK_TMP")
@@ -339,13 +384,17 @@ mv -f "$SIGNED_MAGISK_TMP" "$SIGNED_MAGISK"
 record "patched=$PATCHED_OUT"
 record "patched_size=$PATCHED_SIZE"
 record "patched_sha256=$PATCHED_OUT_SHA"
+record "patched_sig_off=$PATCHED_SIG_OFF"
+record "patched_trailing_padding=$PATCHED_PADDING"
 record "signed_magisk=$SIGNED_MAGISK"
 record "signed_magisk_size=$SIGNED_MAGISK_SIZE"
 record "signed_magisk_sha256=$SIGNED_MAGISK_SHA"
+record "signed_magisk_sig_off=$PATCHED_SIG_OFF"
+record "signed_magisk_sig_gap=0"
 record "root_patch=GENERATED"
 commit_manifest
 
-log "wrote $PATCHED_OUT size=$PATCHED_SIZE sha256=$PATCHED_OUT_SHA"
-log "wrote $SIGNED_MAGISK size=$SIGNED_MAGISK_SIZE sha256=$SIGNED_MAGISK_SHA"
+log "wrote $PATCHED_OUT size=$PATCHED_SIZE sha256=$PATCHED_OUT_SHA (trailing padding $PATCHED_PADDING B left as-is in the unsigned image)"
+log "wrote $SIGNED_MAGISK size=$SIGNED_MAGISK_SIZE sha256=$SIGNED_MAGISK_SHA sig_off=$PATCHED_SIG_OFF"
 log "manifest: $MANIFEST"
 log "OPTIONAL historical Magisk images written; build65+ default remains boot-signed-$BUILD.img (no root)"
