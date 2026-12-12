@@ -3,7 +3,8 @@
 # 用法：
 #   bash scripts/build.sh [jobs]
 #   BUILD_TARGET=bootimage P8_BUILD=70 bash scripts/build.sh 4
-#   默认 -j4、BUILD_TARGET=bacon；12GB 内存 + 19GB swap，soong 分析峰值约 6-8GB。
+#   BUILD_VARIANT=user P8_BUILD=73 bash scripts/build.sh 4
+#   默认 -j4、BUILD_TARGET=bacon、BUILD_VARIANT=userdebug；12GB 内存 + 19GB swap，soong 分析峰值约 6-8GB。
 # 注意：不要启用 -u。AOSP 的 build/envsetup.sh 在 set -u 下会因
 # 访问未定义的 ZSH_VERSION 等变量而中止（Ubuntu 26.04 + bash 5.3）。
 set -eo pipefail
@@ -12,6 +13,7 @@ PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$PROJ/src"
 JOBS="${1:-4}"
 BUILD_TARGET="${BUILD_TARGET:-bacon}"
+BUILD_VARIANT="${BUILD_VARIANT:-userdebug}"
 
 if [ ! -d "$SRC/build" ]; then
     echo "错误：$SRC 不是 Android 源码树，先跑 repo sync" >&2
@@ -70,9 +72,9 @@ echo "==> source build/envsetup.sh"
 # shellcheck disable=SC1091
 source build/envsetup.sh
 
-echo "==> breakfast TB8703F"
-# LineageOS 的 breakfast 会自动补 lineage_ 前缀，这里传设备名即可。
-breakfast TB8703F
+echo "==> breakfast TB8703F $BUILD_VARIANT"
+# LineageOS 的 breakfast 会自动补 lineage_ 前缀，传设备名和编译变体（userdebug/user/eng）。
+breakfast TB8703F "$BUILD_VARIANT"
 
 echo "==> mka $BUILD_TARGET -j$JOBS"
 mka "$BUILD_TARGET" -j"$JOBS"
