@@ -1,0 +1,64 @@
+From e7e70d488863a9ab05c73412ba2e4f3d7b8a8ea9 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Thu, 17 Dec 2026 01:43:07 +0800
+Subject: [PATCH] p8-build78: add Dolby Atmos sound settings entry
+
+Add a Sound settings preference (dolby_audio_effect) that opens org.p8.dolby/.DolbySettingsActivity, with English and Simplified Chinese strings.
+
+Change-Id: Id18eb527df783b3b5ed819d0a09152b2da38201a
+---
+ res/values-zh-rCN/strings.xml |  3 +++
+ res/values/strings.xml        |  3 +++
+ res/xml/sound_settings.xml    | 12 ++++++++++++
+ 3 files changed, 18 insertions(+)
+
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index b663a2bd2f5..c1420ba9ac7 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -5543,4 +5543,7 @@
+     <string name="contacts_storage_account_category_title" msgid="6427149157377815586">"联系人信息保存位置"</string>
+     <string name="search_gesture_feature_title" msgid="7037117019612710960">"圈定即搜"</string>
+     <string name="search_gesture_feature_summary" msgid="1793056495030564014">"轻触并按住主屏幕按钮或导航手柄，即可使用屏幕上的内容进行搜索。"</string>
++    <!-- Lenovo P8 Dolby control entry -->
++    <string name="dolby_audio_effect_title">杜比全景声</string>
++    <string name="dolby_audio_effect_summary">联想 P8 原厂调音与音效控制</string>
+ </resources>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index dab6996b21c..d0e09fc6930 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -13924,4 +13924,7 @@
+     <string name="search_gesture_feature_title">Circle to Search</string>
+     <!-- Summary text for press and hold nav handle OR home button to invoke Circle to Search. [CHAR LIMIT=NONE] -->
+     <string name="search_gesture_feature_summary">Touch and hold the Home button or the navigation handle to search using the content on your screen.</string>
++    <!-- Lenovo P8 Dolby control entry -->
++    <string name="dolby_audio_effect_title">Dolby Atmos</string>
++    <string name="dolby_audio_effect_summary">Stock Lenovo P8 tuning and sound controls</string>
+ </resources>
+diff --git a/res/xml/sound_settings.xml b/res/xml/sound_settings.xml
+index 6f932a7e699..607e1ddc55c 100644
+--- a/res/xml/sound_settings.xml
++++ b/res/xml/sound_settings.xml
+@@ -125,6 +125,18 @@
+         android:order="-107"
+         settings:controller="com.android.settings.notification.SpatialAudioParentPreferenceController"/>
+ 
++    <!-- Dolby audio (Lenovo P8, stock tuning control) -->
++    <Preference
++        android:key="dolby_audio_effect"
++        android:title="@string/dolby_audio_effect_title"
++        android:summary="@string/dolby_audio_effect_summary"
++        android:order="-106">
++        <intent
++            android:action="org.p8.dolby.action.SETTINGS"
++            android:targetPackage="org.p8.dolby"
++            android:targetClass="org.p8.dolby.DolbySettingsActivity" />
++    </Preference>
++
+     <Preference
+         android:key="media_controls_summary"
+         android:title="@string/media_controls_title"
+-- 
+2.53.0
+

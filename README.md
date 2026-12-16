@@ -2,7 +2,10 @@
 
 联想 P8（`TB-8703F` APQ8053 Wi-Fi 版 / `TB-8703N` MSM8953 LTE 版，3 GB RAM / 16 GB eMMC，锁 Bootloader）的 **LineageOS 22.2（Android 15）** 完整可复现源码清单、上游补丁与构建/刷机/TWRP 补签脚本。
 
-基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build77）：
+基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build82）：
+- **Android 15 后台冻结与内存压缩（build81/82）**：内核回移 cgroup v2 freezer 与 `BINDER_FREEZE`、`MADV_COLD`/`MADV_PAGEOUT` + `process_madvise`（`PTRACE_MODE_READ_FSCREDS` + `CAP_SYS_NICE` 权限语义）；设备树启用 Cached Apps Freezer、CachedAppOptimizer 压缩与 `per_app_memcg`，ZRAM 提升至 2048 MB 并调优 LMKD PSI 阈值与 ART 堆参数
+- **蓝牙音频 HAL 修复（build81）**：HIDL audio service 不再初始化 `/dev/vndbinder`（Android 15 共享 `ProcessState` 单例会劫持 `libbinder_ndk`），恢复 AIDL Bluetooth Audio Provider 注册与 A2DP（LDAC 96 kHz/32-bit 实测）
+- **原厂 Dolby DAP + P8Dolby 与音频/显示修复（build78/80）**：恢复原厂 P8 DAX3 20 段调音与 `-6 dB` 扬声器上限，内置常驻 `P8Dolby` 并挂入设置声音入口；耳机/扬声器共用 HPH 功放时保持耳机输出并加入 1.2 秒插孔断开去抖；`debug.sf.force_client_composition` 修复下拉通知栏分块闪烁
 - **Android 15 / LineageOS 22.2**（Linux 4.9.337，Clang 19 编译，`CONFIG_CC_STACKPROTECTOR_STRONG=y` 强栈保护）
 - **8703F / 8703N 双机型统一兼容**：完整保留双设备树与 8703N 电话/短信/LTE/IMS/CNE/DPM/IPA 组件，通过 `move_files.sh`、`init_msm8953` 与 `init.p8.rc` 按 `ro.boot.baseband=apq/msm` 自动区分（8703F 保持零 `ALLOW_DATA` 重试）
 - **内核内置 KernelSU-Next 4.9.337 Root**：内置 `KernelSU-Next v3.4.2-legacy`（UAPI 5，Manual Hook，修复 Linux 4.9 `avc_ss_reset` `seqno=0` 缓存失效隐患，`SELinux Enforcing` 0 AVC 拒绝），预置官方 Manager v3.4.2 用户应用
@@ -24,7 +27,7 @@
 | `vendor/lenovo/TB8703N` | [android_vendor_lenovo_TB8703N](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_TB8703N) |
 | `vendor/lenovo/msm8953-common` | [android_vendor_lenovo_msm8953-common](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_msm8953-common) |
 
-另有 14 个极简上游补丁（覆盖 11 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`system/libhidl`、`vendor/lineage`）。
+另有 18 个极简上游补丁（覆盖 13 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`system/libhidl`、`vendor/lineage`）。
 
 ---
 
@@ -40,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/autumnshiu009-ship-it/local_manifes
 repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 ```
 
-### 2. 应用 14 个上游补丁
+### 2. 应用 18 个上游补丁
 ```bash
 git clone https://github.com/autumnshiu009-ship-it/local_manifests_lenovo_tb8703f.git /tmp/p8-manifest
 /tmp/p8-manifest/apply-patches.sh "$PWD"

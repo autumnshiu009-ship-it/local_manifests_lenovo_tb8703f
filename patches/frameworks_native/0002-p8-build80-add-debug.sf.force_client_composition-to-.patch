@@ -1,0 +1,33 @@
+From cc8ed5f6dbfdef010bbc09f3889977d69b5e6dff Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Thu, 17 Dec 2026 01:43:06 +0800
+Subject: [PATCH] p8-build80: add debug.sf.force_client_composition to force
+ GPU composition
+
+The legacy SDM450 HWC2 DEVICE composition corrupts the screen in horizontal thirds when the notification shade is drawn over apps such as Sonify. Add a debug.sf.force_client_composition property (default false) that sets mDebugDisableHWC so system.prop can force the stable GPU composition path.
+
+Change-Id: I11770761471730481f4db546d6e9ea4a1ce6cc3b
+---
+ services/surfaceflinger/SurfaceFlinger.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 5947a43400..4dce088b14 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -495,6 +495,12 @@ SurfaceFlinger::SurfaceFlinger(Factory& factory) : SurfaceFlinger(factory, SkipI
+ 
+     mDebugFlashDelay = base::GetUintProperty("debug.sf.showupdates"s, 0u);
+ 
++    // TB-8703F/TB-8703N: the legacy SDM450 HWC2 DEVICE composition corrupts
++    // the screen in horizontal thirds when the notification shade is drawn
++    // over certain apps (for example Sonify).  Force GPU composition so the
++    // same stable path is used in every scenario.
++    mDebugDisableHWC = base::GetBoolProperty("debug.sf.force_client_composition"s, false);
++
+     mBackpressureGpuComposition = base::GetBoolProperty("debug.sf.enable_gl_backpressure"s, true);
+     ALOGI_IF(mBackpressureGpuComposition, "Enabling backpressure for GPU composition");
+ 
+-- 
+2.53.0
+

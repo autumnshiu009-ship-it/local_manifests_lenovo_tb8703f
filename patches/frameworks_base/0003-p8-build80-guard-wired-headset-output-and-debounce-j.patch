@@ -1,0 +1,178 @@
+From e96683826d036b857584c0fba3a827335f843ac0 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Thu, 17 Dec 2026 01:43:07 +0800
+Subject: [PATCH] p8-build80: guard wired headset output and debounce jack
+ disconnect
+
+Add the p8_wired_headset_speaker_unavailable string/symbol and block transferring media to the built-in speaker from AudioManagerRouteController while a wired headset is connected, showing a Toast that the headphones and speakers share one amplifier. Debounce WiredAccessoryManager H2W disconnects by 1.2 s so a poorly seated plug does not bounce the output to the speakers.
+
+Change-Id: Ia332e048f063a4133228d7d98d355e587b4ae938
+---
+ core/res/res/values-zh-rCN/strings.xml        |  2 ++
+ core/res/res/values/strings.xml               |  3 ++
+ core/res/res/values/symbols.xml               |  1 +
+ .../android/server/WiredAccessoryManager.java | 34 +++++++++++++++++++
+ .../media/AudioManagerRouteController.java    | 25 ++++++++++++++
+ 5 files changed, 65 insertions(+)
+
+diff --git a/core/res/res/values-zh-rCN/strings.xml b/core/res/res/values-zh-rCN/strings.xml
+index 120c08c75505..276d4914d6f9 100644
+--- a/core/res/res/values-zh-rCN/strings.xml
++++ b/core/res/res/values-zh-rCN/strings.xml
+@@ -2500,4 +2500,6 @@
+     <string name="keyboard_shortcut_group_applications_maps" msgid="7950000659522589471">"地图"</string>
+     <string name="keyboard_shortcut_group_applications" msgid="3010389163951364798">"应用"</string>
+     <string name="fingerprint_loe_notification_msg" msgid="3927447270148854546">"系统无法再识别您的指纹。请重新设置“指纹解锁”功能。"</string>
++    <!-- Lenovo P8: the headphone jack and speaker amplifiers share the HPH PA. -->
++    <string name="p8_wired_headset_speaker_unavailable" msgid="7465827314001122331">"已插入有线耳机。本机耳机与扬声器共用功放，无法仅用扬声器播放，请拔下耳机后再切换到扬声器。"</string>
+ </resources>
+diff --git a/core/res/res/values/strings.xml b/core/res/res/values/strings.xml
+index cfc3ddca27eb..5767b4c76c37 100644
+--- a/core/res/res/values/strings.xml
++++ b/core/res/res/values/strings.xml
+@@ -6724,4 +6724,7 @@ ul.</string>
+ 
+     <!-- Fingerprint loe notification string -->
+     <string name="fingerprint_loe_notification_msg">Your fingerprints can no longer be recognized. Set up Fingerprint Unlock again.</string>
++
++    <!-- Lenovo P8: the headphone jack and speaker amplifiers share the HPH PA. -->
++    <string name="p8_wired_headset_speaker_unavailable">Wired headset is plugged in. On this tablet the headphones and speakers share one amplifier, so speaker-only playback is not possible. Unplug the headphones to use the speakers.</string>
+ </resources>
+diff --git a/core/res/res/values/symbols.xml b/core/res/res/values/symbols.xml
+index f47032321f01..edc775e0b56c 100644
+--- a/core/res/res/values/symbols.xml
++++ b/core/res/res/values/symbols.xml
+@@ -5828,6 +5828,7 @@
+ 
+   <!-- Fingerprint loe notification string -->
+   <java-symbol type="string" name="fingerprint_loe_notification_msg" />
++  <java-symbol type="string" name="p8_wired_headset_speaker_unavailable" />
+ 
+   <java-symbol type="bool" name="config_enableViewGroupScalingFading"/>
+ 
+diff --git a/services/core/java/com/android/server/WiredAccessoryManager.java b/services/core/java/com/android/server/WiredAccessoryManager.java
+index c7cfa8f2e364..e6e9b872b7a8 100644
+--- a/services/core/java/com/android/server/WiredAccessoryManager.java
++++ b/services/core/java/com/android/server/WiredAccessoryManager.java
+@@ -88,6 +88,10 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+     private static final String INTF_HDMI = "HDMI";
+     private static final int MSG_NEW_DEVICE_STATE = 1;
+     private static final int MSG_SYSTEM_READY = 2;
++    private static final int MSG_HEADSET_DISCONNECT = 3;
++    // Poorly seated 3.5 mm plugs can briefly bounce the jack switch.  Delay the
++    // disconnection before falling back to the speakers.
++    private static final long HEADSET_DISCONNECT_DEBOUNCE_MS = 1200;
+ 
+     private final Object mLock = new Object();
+ 
+@@ -238,6 +242,12 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+         boolean usbStateChange = true;
+         boolean dpBitState = (mHeadsetState & BIT_HDMI_AUDIO) > 0;
+         boolean dpCountState = mDpCount != 0;
++        if (!isSynchronous && newName.startsWith(NAME_H2W) && h2w_headset != 0
++                && mHandler.hasMessages(MSG_HEADSET_DISCONNECT)) {
++            // Headset is still/again present: cancel a pending disconnect.
++            mHandler.removeMessages(MSG_HEADSET_DISCONNECT);
++            mWakeLock.release();
++        }
+         if (LOG) {
+             Slog.v(TAG, "newName=" + newName
+                     + " newState=" + newState
+@@ -283,6 +293,18 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+             }
+         }
+ 
++        if (!isSynchronous && newName.startsWith(NAME_H2W) && h2wStateChange
++                && h2w_headset == 0
++                && (mHeadsetState & (BIT_HEADSET | BIT_HEADSET_NO_MIC | BIT_LINEOUT)) != 0) {
++            if (!mHandler.hasMessages(MSG_HEADSET_DISCONNECT)) {
++                mWakeLock.acquire();
++                Message msg = mHandler.obtainMessage(MSG_HEADSET_DISCONNECT, 0,
++                        mHeadsetState, newName + "/" + address);
++                mHandler.sendMessageDelayed(msg, HEADSET_DISCONNECT_DEBOUNCE_MS);
++            }
++            return;
++        }
++
+         if (isSynchronous) {
+             setDevicesState(headsetState, mHeadsetState, "");
+         } else {
+@@ -325,6 +347,18 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+                     onSystemReady();
+                     mWakeLock.release();
+                     break;
++                case MSG_HEADSET_DISCONNECT:
++                    synchronized (mLock) {
++                        int oldState = mHeadsetState;
++                        int newState = oldState
++                                & ~(BIT_HEADSET | BIT_HEADSET_NO_MIC | BIT_LINEOUT);
++                        if (oldState != newState) {
++                            mHeadsetState = newState;
++                            setDevicesState(newState, oldState, (String) msg.obj);
++                        }
++                    }
++                    mWakeLock.release();
++                    break;
+             }
+         }
+     };
+diff --git a/services/core/java/com/android/server/media/AudioManagerRouteController.java b/services/core/java/com/android/server/media/AudioManagerRouteController.java
+index 2686f2b30d27..9f60f0b80b1e 100644
+--- a/services/core/java/com/android/server/media/AudioManagerRouteController.java
++++ b/services/core/java/com/android/server/media/AudioManagerRouteController.java
+@@ -16,6 +16,9 @@
+ 
+ package com.android.server.media;
+ 
++import static android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
++import static android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES;
++import static android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET;
+ import static android.media.MediaRoute2Info.FEATURE_LIVE_AUDIO;
+ import static android.media.MediaRoute2Info.FEATURE_LOCAL_PLAYBACK;
+ 
+@@ -41,6 +44,7 @@ import android.os.UserHandle;
+ import android.text.TextUtils;
+ import android.util.Slog;
+ import android.util.SparseArray;
++import android.widget.Toast;
+ 
+ import com.android.internal.R;
+ import com.android.internal.annotations.GuardedBy;
+@@ -206,6 +210,15 @@ import java.util.Objects;
+             Slog.w(TAG, "transferTo: Ignoring transfer request to unknown route id : " + routeId);
+             return;
+         }
++        if (!mediaRoute2InfoHolder.mCorrespondsToInactiveBluetoothRoute
++                && mediaRoute2InfoHolder.mAudioDeviceInfoType == TYPE_BUILTIN_SPEAKER
++                && isWiredHeadsetAvailable()) {
++            mHandler.post(() -> Toast.makeText(
++                    mContext,
++                    com.android.internal.R.string.p8_wired_headset_speaker_unavailable,
++                    Toast.LENGTH_LONG).show());
++            return;
++        }
+         Runnable transferAction = getTransferActionForRoute(mediaRoute2InfoHolder);
+         Runnable guardedTransferAction =
+                 () -> {
+@@ -405,6 +418,18 @@ import java.util.Objects;
+                         it -> mRouteIdToAvailableDeviceRoutes.put(it.mMediaRoute2Info.getId(), it));
+     }
+ 
++    private boolean isWiredHeadsetAvailable() {
++        synchronized (this) {
++            for (MediaRoute2InfoHolder holder : mRouteIdToAvailableDeviceRoutes.values()) {
++                if (holder.mAudioDeviceInfoType == TYPE_WIRED_HEADSET
++                        || holder.mAudioDeviceInfoType == TYPE_WIRED_HEADPHONES) {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }
++
+     private MediaRoute2InfoHolder createPlaceholderBuiltinSpeakerRoute() {
+         int type = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
+         return MediaRoute2InfoHolder.createForAudioManagerRoute(
+-- 
+2.53.0
+
