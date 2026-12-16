@@ -24,7 +24,7 @@
 | `vendor/lenovo/TB8703N` | [android_vendor_lenovo_TB8703N](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_TB8703N) |
 | `vendor/lenovo/msm8953-common` | [android_vendor_lenovo_msm8953-common](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_msm8953-common) |
 
-另有 13 个极简上游补丁（覆盖 11 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`system/libhidl`、`vendor/lineage`）。
+另有 14 个极简上游补丁（覆盖 11 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`system/libhidl`、`vendor/lineage`）。
 
 ---
 
@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/autumnshiu009-ship-it/local_manifes
 repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 ```
 
-### 2. 应用 13 个上游补丁
+### 2. 应用 14 个上游补丁
 ```bash
 git clone https://github.com/autumnshiu009-ship-it/local_manifests_lenovo_tb8703f.git /tmp/p8-manifest
 /tmp/p8-manifest/apply-patches.sh "$PWD"

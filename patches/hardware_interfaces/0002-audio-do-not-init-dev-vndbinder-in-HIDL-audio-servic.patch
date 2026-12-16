@@ -1,0 +1,49 @@
+From f90e37e99c2cfe833e1012bfdbc2b5319db00934 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Thu, 17 Dec 2026 01:27:35 +0800
+Subject: [PATCH] audio: do not init /dev/vndbinder in HIDL audio service on
+ Android 15
+
+Android 15 removed VNDK libbinder isolation, so libbinder and libbinder_ndk share a single /system/lib/libbinder.so and ProcessState singleton. Initializing /dev/vndbinder in the HIDL audio service hijacks libbinder_ndk away from /dev/binder, preventing registration and lookup of the AIDL IBluetoothAudioProviderFactory/default service.
+
+Start the NDK binder thread pool with ABinderProcess_setThreadPoolMaxThreadCount(4) and ABinderProcess_startThreadPool() without calling ProcessState::initWithDriver("/dev/vndbinder").
+
+Change-Id: I9a7145f7903f9e3340d18a4122bb430cb76e3449
+---
+ .../common/all-versions/default/service/service.cpp | 13 ++++---------
+ 1 file changed, 4 insertions(+), 9 deletions(-)
+
+diff --git a/audio/common/all-versions/default/service/service.cpp b/audio/common/all-versions/default/service/service.cpp
+index c79d9d0201..fa3635aff5 100644
+--- a/audio/common/all-versions/default/service/service.cpp
++++ b/audio/common/all-versions/default/service/service.cpp
+@@ -21,7 +21,6 @@
+ #include <vector>
+ 
+ #include <android/binder_process.h>
+-#include <binder/ProcessState.h>
+ #include <cutils/properties.h>
+ #include <dlfcn.h>
+ #include <hidl/HidlTransportSupport.h>
+@@ -75,14 +74,10 @@ static bool registerExternalServiceImplementation(const std::string& libName,
+ int main(int /* argc */, char* /* argv */ []) {
+     signal(SIGPIPE, SIG_IGN);
+ 
+-    if (::android::ProcessState::isVndservicemanagerEnabled()) {
+-        ::android::ProcessState::initWithDriver("/dev/vndbinder");
+-        ::android::ProcessState::self()->startThreadPool();
+-    }
+-
+-    // Android 15 libbinder rejects shrinking the pool after it started; the
+-    // vndservicemanager branch above already calls startThreadPool(). Just
+-    // start the pool with its default size.
++    // Do not initialize /dev/vndbinder here: on Android 15 without VNDK libbinder
++    // isolation, libbinder and libbinder_ndk share a single ProcessState singleton,
++    // which would hijack libbinder_ndk away from /dev/binder and break AIDL BT audio.
++    ABinderProcess_setThreadPoolMaxThreadCount(4);
+     ABinderProcess_startThreadPool();
+ 
+     const int32_t defaultValue = -1;
+-- 
+2.53.0
+
