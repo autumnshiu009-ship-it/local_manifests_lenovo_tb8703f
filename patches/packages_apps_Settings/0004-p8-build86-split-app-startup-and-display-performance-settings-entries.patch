@@ -1,0 +1,337 @@
+From 427c341fd6800c7b3fd54ee8385a76c822a69df6 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Fri, 18 Dec 2026 07:27:41 +0800
+Subject: [PATCH] p8-build86: split app startup and display performance
+ settings entries
+
+Add a per-app refresh rate and render resolution entry under Settings >
+Display that opens P8DisplayControl. Remove the old combined Apps
+entry and limit the per-app background/startup entry to third-party
+apps, opening P8AppControl. Update the related English and Chinese
+strings and summaries.
+
+Change-Id: I501676bd9c1fc232518259b0b85c545f45271586
+---
+ res/values-zh-rCN/strings.xml                 |  11 +-
+ res/values/strings.xml                        |  11 +-
+ res/xml/app_info_settings.xml                 |   2 +-
+ res/xml/apps.xml                              |  12 --
+ res/xml/display_settings.xml                  |  12 ++
+ .../P8AppControlPreferenceController.java     | 166 +-----------------
+ 6 files changed, 31 insertions(+), 183 deletions(-)
+
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index 7cc40fa2544..3c715cc099b 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -5550,8 +5550,11 @@
+     <string name="dolby_audio_effect_title">杜比全景声</string>
+     <string name="dolby_audio_effect_summary">联想 P8 原厂调音与音效控制</string>
+     <!-- Lenovo P8 app startup and display performance control entries -->
+-    <string name="p8_app_control_title">应用启动与显示性能</string>
+-    <string name="p8_app_control_summary">管理应用的自启动、关联启动、后台运行、90 Hz 高刷与渲染分辨率</string>
+-    <string name="p8_app_control_app_info_title">启动与显示性能</string>
+-    <string name="p8_app_control_app_info_summary">管理该应用的自启动、关联启动、后台运行、90 Hz 高刷与渲染分辨率</string>
++    <string name="p8_app_control_title">后台与自启动管理</string>
++    <string name="p8_app_control_summary">管理应用的自启动、关联启动与后台运行</string>
++    <string name="p8_app_control_app_info_title">后台与自启动</string>
++    <string name="p8_app_control_app_info_summary">管理该应用的自启动、关联启动与后台运行</string>
++    <string name="p8_display_control_title">应用刷新率与分辨率</string>
++    <string name="p8_display_control_summary" formatted="false">为应用单独设置 90 Hz 高刷与 80% / 70% / 100% 渲染分辨率</string>
++    <string name="keywords_p8_display_control">90Hz, 高刷, 刷新率, 分辨率, 渲染, 显示性能</string>
+ </resources>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 70936878075..253efe78703 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -13934,8 +13934,11 @@
+     <string name="dolby_audio_effect_title">Dolby Atmos</string>
+     <string name="dolby_audio_effect_summary">Stock Lenovo P8 tuning and sound controls</string>
+     <!-- Lenovo P8 app startup and display performance control entries -->
+-    <string name="p8_app_control_title">App Startup &amp; Display</string>
+-    <string name="p8_app_control_summary">Manage app startup, background running, 90 Hz refresh rate and render resolution</string>
+-    <string name="p8_app_control_app_info_title">Startup &amp; Display</string>
+-    <string name="p8_app_control_app_info_summary">Manage this app\'s startup, background running, 90 Hz refresh rate and render resolution</string>
++    <string name="p8_app_control_title">Background &amp; Startup</string>
++    <string name="p8_app_control_summary">Manage app autostart, chain-start and background running</string>
++    <string name="p8_app_control_app_info_title">Background &amp; Startup</string>
++    <string name="p8_app_control_app_info_summary">Manage this app\'s autostart, chain-start and background running</string>
++    <string name="p8_display_control_title">Per-app refresh rate &amp; resolution</string>
++    <string name="p8_display_control_summary" formatted="false">Set 90 Hz refresh rate and 80% / 70% / 100% render resolution per app</string>
++    <string name="keywords_p8_display_control">90Hz, refresh rate, resolution, rendering, display performance</string>
+ </resources>
+diff --git a/res/xml/app_info_settings.xml b/res/xml/app_info_settings.xml
+index 97ec99e8902..ef7b643e5c0 100644
+--- a/res/xml/app_info_settings.xml
++++ b/res/xml/app_info_settings.xml
+@@ -197,7 +197,7 @@
+             settings:searchable="false"
+             settings:controller="com.android.settings.applications.appinfo.LongBackgroundTasksDetailsPreferenceController" />
+ 
+-        <!-- Lenovo P8: per-app startup, background, 90 Hz refresh and render resolution -->
++        <!-- Lenovo P8: per-app background and autostart management -->
+         <Preference
+             android:key="p8_app_control"
+             android:title="@string/p8_app_control_app_info_title"
+diff --git a/res/xml/apps.xml b/res/xml/apps.xml
+index 6a9e2d8a564..77b210f1821 100644
+--- a/res/xml/apps.xml
++++ b/res/xml/apps.xml
+@@ -109,18 +109,6 @@
+             android:value="com.android.settings.Settings$AppBatteryUsageActivity"/>
+     </Preference>
+ 
+-    <!-- Lenovo P8: manage app startup, background, 90 Hz refresh and render resolution -->
+-    <Preference
+-        android:key="p8_app_control"
+-        android:title="@string/p8_app_control_title"
+-        android:summary="@string/p8_app_control_summary"
+-        android:order="19">
+-        <intent
+-            android:action="org.p8.appcontrol.action.SETTINGS"
+-            android:targetPackage="org.p8.appcontrol"
+-            android:targetClass="org.p8.appcontrol.AppControlActivity" />
+-    </Preference>
+-
+     <Preference
+         android:key="special_access"
+         android:fragment="com.android.settings.applications.specialaccess.SpecialAccessSettings"
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index 618c9f23bc0..3f30939fb60 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -194,6 +194,18 @@
+             android:summary="@string/dynamic_refresh_rate_summary_on"
+             settings:controller="com.android.settings.display.PeakRefreshRatePreferenceController"/>
+ 
++        <!-- Lenovo P8: per-app refresh rate and render resolution -->
++        <Preference
++            android:key="p8_display_control"
++            android:title="@string/p8_display_control_title"
++            android:summary="@string/p8_display_control_summary"
++            settings:keywords="@string/keywords_p8_display_control">
++            <intent
++                android:action="org.p8.display.action.SETTINGS"
++                android:targetPackage="org.p8.display"
++                android:targetClass="org.p8.display.DisplayControlActivity" />
++        </Preference>
++
+         <SwitchPreferenceCompat
+             android:key="show_operator_name"
+             android:title="@string/show_operator_name_title"
+diff --git a/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java b/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java
+index 3e6545b4856..e2dfedd20d3 100644
+--- a/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java
++++ b/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java
+@@ -21,29 +21,19 @@ import android.content.Context;
+ import android.content.Intent;
+ import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageInfo;
+-import android.content.pm.PackageManager;
+-import android.content.pm.ResolveInfo;
+-import android.os.Process;
+-import android.provider.Settings;
+ import android.text.TextUtils;
+ import android.util.Log;
+-import android.view.inputmethod.InputMethodInfo;
+-import android.view.inputmethod.InputMethodManager;
+-import android.webkit.WebView;
+ 
+ import androidx.preference.Preference;
+ 
+ import com.android.settings.SettingsPreferenceFragment;
+ import com.android.settingslib.applications.ApplicationsState;
+ 
+-import java.util.List;
+-
+ /**
+- * Opens the Lenovo P8 app control screen for the currently inspected app.
++ * Opens the Lenovo P8 background and autostart management screen for the currently inspected app.
+  *
+- * <p>The entry is hidden for hard-exempt core system processes and for non-core system apps
+- * without a launcher entry, mirroring the managed-app rules in the framework
+- * {@code P8DisplayPolicy}. All manageable third-party and system apps show the entry.
++ * <p>Background startup policies only apply to third-party apps, so the entry is only shown for
++ * third-party applications.
+  */
+ public class P8AppControlPreferenceController extends AppInfoPreferenceControllerBase {
+     private static final String TAG = "P8AppControlPref";
+@@ -51,22 +41,6 @@ public class P8AppControlPreferenceController extends AppInfoPreferenceControlle
+     private static final String TARGET_PACKAGE = "org.p8.appcontrol";
+     private static final String EXTRA_PACKAGE_NAME = "package_name";
+ 
+-    // Hard-exempt packages: must stay in sync with framework P8DisplayPolicy.
+-    private static final String[] HARD_EXEMPT_PACKAGES = {
+-            "com.android.systemui",
+-            "com.android.settings",
+-            "com.android.permissioncontroller",
+-            "com.android.packageinstaller",
+-            "com.google.android.packageinstaller",
+-            "org.lineageos.aperture",
+-            "com.android.camera2",
+-    };
+-    private static final String ORG_P8_PREFIX = "org.p8.";
+-    private static final String[] FALLBACK_WEBVIEW_PACKAGES = {
+-            "com.android.webview",
+-            "com.google.android.webview",
+-    };
+-
+     public P8AppControlPreferenceController(Context context, String preferenceKey) {
+         super(context, preferenceKey);
+     }
+@@ -77,7 +51,7 @@ public class P8AppControlPreferenceController extends AppInfoPreferenceControlle
+         if (info == null || TextUtils.isEmpty(info.packageName)) {
+             return CONDITIONALLY_UNAVAILABLE;
+         }
+-        return isManageable(info) ? AVAILABLE : CONDITIONALLY_UNAVAILABLE;
++        return isThirdParty(info) ? AVAILABLE : CONDITIONALLY_UNAVAILABLE;
+     }
+ 
+     @Override
+@@ -106,143 +80,11 @@ public class P8AppControlPreferenceController extends AppInfoPreferenceControlle
+         }
+     }
+ 
+-    private boolean isManageable(ApplicationInfo info) {
+-        final int uid = info.uid;
+-        final String packageName = info.packageName;
+-        if (uid < Process.FIRST_APPLICATION_UID) {
+-            return false;
+-        }
+-        if (isHardExemptPackageName(packageName)) {
+-            return false;
+-        }
+-        if (isDefaultHome(packageName)) {
+-            return false;
+-        }
+-        if (isDefaultIme(packageName)) {
+-            return false;
+-        }
+-        if (isWebViewProvider(packageName)) {
+-            return false;
+-        }
+-        if (isThirdParty(info)) {
+-            return true;
+-        }
+-        // Non-core system apps are managed only when they have a launcher entry.
+-        return hasLauncherEntry(packageName);
+-    }
+-
+     private static boolean isThirdParty(ApplicationInfo info) {
+         return (info.flags & (ApplicationInfo.FLAG_SYSTEM
+                 | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
+     }
+ 
+-    private static boolean isHardExemptPackageName(String packageName) {
+-        if (packageName.startsWith(ORG_P8_PREFIX)) {
+-            return true;
+-        }
+-        for (String exempt : HARD_EXEMPT_PACKAGES) {
+-            if (exempt.equals(packageName)) {
+-                return true;
+-            }
+-        }
+-        return false;
+-    }
+-
+-    private boolean isDefaultHome(String packageName) {
+-        if (mContext == null) {
+-            return false;
+-        }
+-        try {
+-            final PackageManager pm = mContext.getPackageManager();
+-            if (pm == null) {
+-                return false;
+-            }
+-            final Intent intent = new Intent(Intent.ACTION_MAIN);
+-            intent.addCategory(Intent.CATEGORY_HOME);
+-            final ResolveInfo resolveInfo =
+-                    pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
+-            if (resolveInfo == null || resolveInfo.activityInfo == null) {
+-                return false;
+-            }
+-            return packageName.equals(resolveInfo.activityInfo.packageName);
+-        } catch (Exception e) {
+-            Log.w(TAG, "Failed to resolve default home", e);
+-            return false;
+-        }
+-    }
+-
+-    private boolean isDefaultIme(String packageName) {
+-        if (mContext == null) {
+-            return false;
+-        }
+-        try {
+-            final String imeId = Settings.Secure.getString(
+-                    mContext.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+-            if (!TextUtils.isEmpty(imeId)) {
+-                final int slash = imeId.indexOf('/');
+-                final String imePackage = slash > 0 ? imeId.substring(0, slash) : imeId;
+-                return packageName.equals(imePackage);
+-            }
+-            // Fallback when the secure setting is unavailable.
+-            final InputMethodManager imm = mContext.getSystemService(InputMethodManager.class);
+-            if (imm != null) {
+-                final List<InputMethodInfo> imes = imm.getEnabledInputMethodList();
+-                if (imes != null) {
+-                    for (InputMethodInfo ime : imes) {
+-                        if (ime != null && packageName.equals(ime.getPackageName())) {
+-                            return true;
+-                        }
+-                    }
+-                }
+-            }
+-        } catch (Exception e) {
+-            Log.w(TAG, "Failed to resolve default IME", e);
+-        }
+-        return false;
+-    }
+-
+-    private boolean isWebViewProvider(String packageName) {
+-        String webViewPackage = null;
+-        try {
+-            final PackageInfo webViewInfo = WebView.getCurrentWebViewPackage();
+-            if (webViewInfo != null) {
+-                webViewPackage = webViewInfo.packageName;
+-            }
+-        } catch (Exception e) {
+-            Log.w(TAG, "Failed to query current WebView provider", e);
+-        }
+-        if (!TextUtils.isEmpty(webViewPackage)) {
+-            return packageName.equals(webViewPackage);
+-        }
+-        // Fallback to common WebView providers if the query failed or returned null.
+-        for (String fallback : FALLBACK_WEBVIEW_PACKAGES) {
+-            if (fallback.equals(packageName)) {
+-                return true;
+-            }
+-        }
+-        return false;
+-    }
+-
+-    private boolean hasLauncherEntry(String packageName) {
+-        if (mContext == null) {
+-            return false;
+-        }
+-        try {
+-            final PackageManager pm = mContext.getPackageManager();
+-            if (pm == null) {
+-                return false;
+-            }
+-            final Intent intent = new Intent(Intent.ACTION_MAIN);
+-            intent.addCategory(Intent.CATEGORY_LAUNCHER);
+-            intent.setPackage(packageName);
+-            final List<ResolveInfo> activities = pm.queryIntentActivities(intent, 0);
+-            return activities != null && !activities.isEmpty();
+-        } catch (Exception e) {
+-            Log.w(TAG, "Failed to check launcher entry for " + packageName, e);
+-            return false;
+-        }
+-    }
+-
+     private ApplicationInfo getApplicationInfo() {
+         if (mParent == null) {
+             return null;
+-- 
+2.53.0
+

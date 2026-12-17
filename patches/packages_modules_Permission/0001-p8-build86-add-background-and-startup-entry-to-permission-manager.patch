@@ -1,0 +1,105 @@
+From 173598b585973ebb24bd00418889deb74758a8b5 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Fri, 18 Dec 2026 07:27:46 +0800
+Subject: [PATCH] p8-build86: add background and startup entry to permission
+ manager
+
+Show a "Background & Startup" preference in the main Permission
+manager screen that opens P8AppControl. Recreate it after
+ManagePermissionsFragment rebuilds the screen because the base class
+removes preferences whose keys are not permission groups. Add English
+and Chinese strings.
+
+Change-Id: I239e74f1add66cf16866431ec1a3c81849e79ae6
+---
+ .../res/values-zh-rCN/strings.xml             |  3 ++
+ PermissionController/res/values/strings.xml   |  4 +++
+ .../ManageStandardPermissionsFragment.java    | 33 +++++++++++++++++++
+ 3 files changed, 40 insertions(+)
+
+diff --git a/PermissionController/res/values-zh-rCN/strings.xml b/PermissionController/res/values-zh-rCN/strings.xml
+index 031f48640..9f7c0cfc9 100644
+--- a/PermissionController/res/values-zh-rCN/strings.xml
++++ b/PermissionController/res/values-zh-rCN/strings.xml
+@@ -692,4 +692,7 @@
+     <string name="wear_check_your_phone_title" msgid="7957291983474981420">"请查看您的手机"</string>
+     <string name="wear_phone_connection_error" msgid="8934350845737930783">"无法连接到您的手机"</string>
+     <string name="wear_phone_connection_should_retry" msgid="2835355845567088003">"要重试吗？"</string>
++    <!-- Lenovo P8 background and autostart management entry -->
++    <string name="p8_background_startup_title">后台与自启动管理</string>
++    <string name="p8_background_startup_summary">管理应用的自启动、关联启动与后台运行</string>
+ </resources>
+diff --git a/PermissionController/res/values/strings.xml b/PermissionController/res/values/strings.xml
+index 82c7889c6..4ea8751fd 100644
+--- a/PermissionController/res/values/strings.xml
++++ b/PermissionController/res/values/strings.xml
+@@ -2067,4 +2067,8 @@ Allow <xliff:g id="app_name" example="Gmail">%4$s</xliff:g> to upload a bug repo
+ 
+     <!-- Text asking the user if they want to retry connecting to the paired phone -->
+     <string name="wear_phone_connection_should_retry">Retry?</string>
++
++    <!-- Lenovo P8 background and autostart management entry -->
++    <string name="p8_background_startup_title">Background &amp; Startup</string>
++    <string name="p8_background_startup_summary">Manage app autostart, chain-start and background running</string>
+ </resources>
+diff --git a/PermissionController/src/com/android/permissioncontroller/permission/ui/handheld/ManageStandardPermissionsFragment.java b/PermissionController/src/com/android/permissioncontroller/permission/ui/handheld/ManageStandardPermissionsFragment.java
+index 51c0906a2..5bc4c9938 100644
+--- a/PermissionController/src/com/android/permissioncontroller/permission/ui/handheld/ManageStandardPermissionsFragment.java
++++ b/PermissionController/src/com/android/permissioncontroller/permission/ui/handheld/ManageStandardPermissionsFragment.java
+@@ -22,6 +22,8 @@ import static com.android.permissioncontroller.Constants.INVALID_SESSION_ID;
+ import static com.android.permissioncontroller.permission.ui.handheld.UtilsKt.pressBack;
+ 
+ import android.app.Application;
++import android.content.ActivityNotFoundException;
++import android.content.Intent;
+ import android.os.Bundle;
+ import android.util.Log;
+ import android.view.MenuItem;
+@@ -45,6 +47,9 @@ import com.android.permissioncontroller.permission.utils.Utils;
+ public final class ManageStandardPermissionsFragment extends ManagePermissionsFragment {
+     private static final String EXTRA_PREFS_KEY = "extra_prefs_key";
+     private static final String AUTO_REVOKE_KEY = "auto_revoke_key";
++    private static final String P8_BACKGROUND_STARTUP_KEY = "p8_background_startup";
++    private static final String P8_APP_CONTROL_ACTION = "org.p8.appcontrol.action.SETTINGS";
++    private static final String P8_APP_CONTROL_PACKAGE = "org.p8.appcontrol";
+     private static final String LOG_TAG = ManageStandardPermissionsFragment.class.getSimpleName();
+     private ManageStandardPermissionsViewModel mViewModel;
+ 
+@@ -170,6 +175,34 @@ public final class ManageStandardPermissionsFragment extends ManagePermissionsFr
+                     R.string.additional_permissions_more, numExtraPermissions));
+         }
+ 
++        // Lenovo P8: always show the background & startup management entry. The base class
++        // removes preferences whose keys are not in mPermissionGroups, so recreate it here after
++        // super.updatePermissionsUi().
++        Preference p8BackgroundStartupPreference = screen.findPreference(
++                P8_BACKGROUND_STARTUP_KEY);
++        if (p8BackgroundStartupPreference == null) {
++            p8BackgroundStartupPreference = new FixedSizeIconPreference(
++                    getPreferenceManager().getContext());
++            p8BackgroundStartupPreference.setKey(P8_BACKGROUND_STARTUP_KEY);
++            p8BackgroundStartupPreference.setPersistent(false);
++            p8BackgroundStartupPreference.setIcon(Utils.applyTint(getActivity(),
++                    R.drawable.ic_settings,
++                    android.R.attr.colorControlNormal));
++            p8BackgroundStartupPreference.setTitle(R.string.p8_background_startup_title);
++            p8BackgroundStartupPreference.setSummary(R.string.p8_background_startup_summary);
++            p8BackgroundStartupPreference.setOnPreferenceClickListener(preference -> {
++                final Intent intent = new Intent(P8_APP_CONTROL_ACTION);
++                intent.setPackage(P8_APP_CONTROL_PACKAGE);
++                try {
++                    getActivity().startActivity(intent);
++                } catch (ActivityNotFoundException e) {
++                    Log.w(LOG_TAG, "P8 AppControl activity not found", e);
++                }
++                return true;
++            });
++            screen.addPreference(p8BackgroundStartupPreference);
++        }
++
+         Integer numAutoRevoked = mViewModel.getNumAutoRevoked().getValue();
+ 
+         Preference autoRevokePreference = screen.findPreference(AUTO_REVOKE_KEY);
+-- 
+2.53.0
+

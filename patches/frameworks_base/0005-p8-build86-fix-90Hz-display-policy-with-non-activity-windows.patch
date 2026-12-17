@@ -1,0 +1,217 @@
+From 5695cc04c3052c2b9a0c82f74040247d8d01808b Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Fri, 18 Dec 2026 07:27:35 +0800
+Subject: [PATCH] p8-build86: fix 90Hz display policy with non-activity windows
+
+Non-activity windows such as Taskbar, overlays, wallpaper and system
+bars could be capped to 60Hz by the per-app allowlist and then become
+the first non-zero refresh rate aggregate in DisplayContent, locking
+the whole display to 60Hz on home, Settings, SystemUI and allowlisted
+apps.
+
+Apply the per-app allow/deny policy only to real activity windows,
+treat the default home package as allowed (covering Taskbar with the
+same package), ignore refresh rate requests from non-activity windows,
+and keep global thermal/cold-start/IME caps applying to every window.
+
+Change-Id: I5a6c0f62c072d1ad7c6d8e484be29370697bf3f9
+---
+ .../com/android/server/wm/DisplayContent.java | 11 ++--
+ .../android/server/wm/P8DisplayPolicy.java    | 51 ++++++++++++++++---
+ .../android/server/wm/RefreshRatePolicy.java  | 51 +++++++++++++------
+ 3 files changed, 86 insertions(+), 27 deletions(-)
+
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index 70bd3b9744a1..3dba5b423310 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -1062,9 +1062,14 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+                 }
+                 float preferredRefreshRate = w.mAttrs.preferredRefreshRate;
+                 final P8DisplayPolicy p8DisplayPolicy = mWmService.mP8DisplayPolicy;
+-                if (preferredRefreshRate > 60f && p8DisplayPolicy != null
+-                        && p8DisplayPolicy.shouldCapTo60Hz(w, this)) {
+-                    preferredRefreshRate = 60f;
++                if (p8DisplayPolicy != null) {
++                    if (preferredRefreshRate > 60f
++                            && p8DisplayPolicy.shouldCapTo60Hz(w, this)) {
++                        preferredRefreshRate = 60f;
++                    } else if (preferredRefreshRate != 0f
++                            && p8DisplayPolicy.shouldIgnoreWindowRefreshRequest(w)) {
++                        preferredRefreshRate = 0f;
++                    }
+                 }
+                 if (mTmpApplySurfaceChangesTransactionState.preferredRefreshRate == 0
+                         && preferredRefreshRate != 0) {
+diff --git a/services/core/java/com/android/server/wm/P8DisplayPolicy.java b/services/core/java/com/android/server/wm/P8DisplayPolicy.java
+index b495e7680767..e6022d4b5c2b 100644
+--- a/services/core/java/com/android/server/wm/P8DisplayPolicy.java
++++ b/services/core/java/com/android/server/wm/P8DisplayPolicy.java
+@@ -49,9 +49,11 @@ import java.util.List;
+  * Lenovo P8 display policy: dynamic 90Hz gating and per-app render resolution scaling.
+  *
+  * High refresh rate (90Hz) is allowed by default only for the current home, SystemUI and
+- * Settings, plus packages listed in {@link #KEY_HIGH_REFRESH_ALLOWLIST}. Everything else is
+- * capped to 60Hz. Even allowlisted windows fall back to 60Hz while the IME is visible, during
+- * the cold-start/transition window, or when thermal status reaches MODERATE or worse.
++ * Settings, plus packages listed in {@link #KEY_HIGH_REFRESH_ALLOWLIST}. Other application
++ * activity windows are capped to 60Hz, while non-activity windows (Taskbar, overlays, wallpaper,
++ * system bars, ...) stay neutral so they cannot lock the display to 60Hz on their own. Every
++ * window falls back to 60Hz while the IME is visible, during the cold-start/transition window,
++ * or when thermal status reaches MODERATE or worse.
+  *
+  * Render resolution scaling has three levels (80% default, 70% performance, 100% native) for
+  * managed apps. Hard-exempt core packages always stay at 100%. Overrides are stored in
+@@ -458,6 +460,12 @@ final class P8DisplayPolicy {
+ 
+     /**
+      * Returns true when the window must be capped to 60Hz.
++     *
++     * Global throttles (thermal, cold-start window, visible IME) apply to every window so the
++     * whole display is capped to 60Hz. The per-app allowlist otherwise only applies to real
++     * application activity windows: non-activity windows (Taskbar, overlays, wallpaper, system
++     * bars, ...) are handled neutrally through {@link #shouldIgnoreWindowRefreshRequest} so they
++     * cannot lock an allowed app to 60Hz on their own.
+      */
+     boolean shouldCapTo60Hz(WindowState w, DisplayContent dc) {
+         if (mThermalThrottle60Hz) {
+@@ -475,18 +483,45 @@ final class P8DisplayPolicy {
+         if (w == null) {
+             return false;
+         }
++
++        final String packageName = w.getOwningPackage();
++        if (isHighRefreshAllowedWindow(w, packageName)) {
++            return false;
++        }
++        // Only a real activity window of a package that is not allowed at 90Hz is capped.
++        return w.mActivityRecord != null;
++    }
++
++    /**
++     * Returns true for non-activity windows whose own refresh rate requests must not take part
++     * in the per-app policy. Their max/min/mode/vote/attribute requests are ignored so an idle
++     * Taskbar, overlay or wallpaper cannot pull the display (and thus an allowed activity) down
++     * to 60Hz, nor bypass the 60Hz cap of a restricted foreground activity. Global throttles are
++     * still applied through {@link #shouldCapTo60Hz} before this method is consulted.
++     */
++    boolean shouldIgnoreWindowRefreshRequest(WindowState w) {
++        return w != null && w.mActivityRecord == null;
++    }
++
++    private boolean isHighRefreshAllowedWindow(WindowState w, String packageName) {
+         if (w.isActivityTypeHome()
+                 || (w.mActivityRecord != null && w.mActivityRecord.isActivityTypeHome())) {
+-            return false;
++            return true;
+         }
+-        final String packageName = w.getOwningPackage();
++        return isHighRefreshAllowedPackage(packageName);
++    }
++
++    private boolean isHighRefreshAllowedPackage(String packageName) {
+         if (packageName == null) {
+-            return true;
++            return false;
+         }
+         if (PKG_SYSTEMUI.equals(packageName) || PKG_SETTINGS.equals(packageName)) {
+-            return false;
++            return true;
++        }
++        if (mDefaultHomePackage != null && mDefaultHomePackage.equals(packageName)) {
++            return true;
+         }
+-        return !mHighRefreshAllowlist.contains(packageName);
++        return mHighRefreshAllowlist.contains(packageName);
+     }
+ 
+     void notifyColdStart() {
+diff --git a/services/core/java/com/android/server/wm/RefreshRatePolicy.java b/services/core/java/com/android/server/wm/RefreshRatePolicy.java
+index dcbd27009238..32447d1a1655 100644
+--- a/services/core/java/com/android/server/wm/RefreshRatePolicy.java
++++ b/services/core/java/com/android/server/wm/RefreshRatePolicy.java
+@@ -133,16 +133,21 @@ class RefreshRatePolicy {
+             return 0;
+         }
+         final P8DisplayPolicy p8 = mWmService.mP8DisplayPolicy;
+-        if (p8 != null && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
+-            for (Display.Mode mode : mDisplayInfo.appsSupportedModes) {
+-                if (preferredDisplayModeId == mode.getModeId()) {
+-                    if (mode.getRefreshRate() <= 60f) {
+-                        return preferredDisplayModeId;
++        if (p8 != null) {
++            if (p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
++                for (Display.Mode mode : mDisplayInfo.appsSupportedModes) {
++                    if (preferredDisplayModeId == mode.getModeId()) {
++                        if (mode.getRefreshRate() <= 60f) {
++                            return preferredDisplayModeId;
++                        }
++                        break;
+                     }
+-                    break;
+                 }
++                return mLowRefreshRateMode != null ? mLowRefreshRateMode.getModeId() : 0;
++            }
++            if (p8.shouldIgnoreWindowRefreshRequest(w)) {
++                return 0;
+             }
+-            return mLowRefreshRateMode != null ? mLowRefreshRateMode.getModeId() : 0;
+         }
+         return preferredDisplayModeId;
+     }
+@@ -238,10 +243,14 @@ class RefreshRatePolicy {
+     boolean updateFrameRateVote(WindowState w) {
+         boolean changed = updateFrameRateVoteInner(w);
+         final P8DisplayPolicy p8 = mWmService.mP8DisplayPolicy;
+-        if (p8 != null && w.mFrameRateVote.mRefreshRate > 60f
+-                && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
+-            changed |= w.mFrameRateVote.update(60f, w.mFrameRateVote.mCompatibility,
+-                    w.mFrameRateVote.mSelectionStrategy);
++        if (p8 != null) {
++            if (w.mFrameRateVote.mRefreshRate > 60f
++                    && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
++                changed |= w.mFrameRateVote.update(60f, w.mFrameRateVote.mCompatibility,
++                        w.mFrameRateVote.mSelectionStrategy);
++            } else if (p8.shouldIgnoreWindowRefreshRequest(w)) {
++                changed |= w.mFrameRateVote.reset();
++            }
+         }
+         return changed;
+     }
+@@ -316,9 +325,14 @@ class RefreshRatePolicy {
+         }
+ 
+         final P8DisplayPolicy p8 = mWmService.mP8DisplayPolicy;
+-        if (p8 != null && minRefreshRate > 60f
+-                && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
+-            return 60f;
++        if (p8 != null) {
++            if (minRefreshRate > 60f
++                    && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
++                return 60f;
++            }
++            if (p8.shouldIgnoreWindowRefreshRequest(w)) {
++                return 0f;
++            }
+         }
+         return minRefreshRate;
+     }
+@@ -339,8 +353,13 @@ class RefreshRatePolicy {
+         }
+ 
+         final P8DisplayPolicy p8 = mWmService.mP8DisplayPolicy;
+-        if (p8 != null && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
+-            return p8.capRefreshRate(maxRefreshRate, true);
++        if (p8 != null) {
++            if (p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
++                return p8.capRefreshRate(maxRefreshRate, true);
++            }
++            if (p8.shouldIgnoreWindowRefreshRequest(w)) {
++                return 0f;
++            }
+         }
+         return maxRefreshRate;
+     }
+-- 
+2.53.0
+

@@ -1,0 +1,30 @@
+From 15ed6e309cc0551750c02bd588ce63252ece39a1 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Fri, 18 Dec 2026 07:27:30 +0800
+Subject: [PATCH] p8-build86: also set GOGC=50 for soong_build
+
+Pass GOGC=50 alongside GOMEMLIMIT=7GiB through env -i when invoking
+soong_build, so full-build analysis uses the intended 7GiB memory
+budget with more aggressive GC instead of the Go default GOGC.
+
+Change-Id: I3bc48b94e28ac490d4c5534fddc0a36041d9f3c1
+---
+ bootstrap/bootstrap.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/bootstrap/bootstrap.go b/bootstrap/bootstrap.go
+index 195b4c3..4b24dea 100644
+--- a/bootstrap/bootstrap.go
++++ b/bootstrap/bootstrap.go
+@@ -130,7 +130,7 @@ var (
+ 			Command: `cd "$$(dirname "$builder")" && ` +
+ 				`BUILDER="$$PWD/$$(basename "$builder")" && ` +
+ 				`cd / && ` +
+-				`env -i $env GOMEMLIMIT=7GiB "$$BUILDER" ` +
++				`env -i $env GOMEMLIMIT=7GiB GOGC=50 "$$BUILDER" ` +
+ 				`    --top "$$TOP" ` +
+ 				`    --soong_out "$soongOutDir" ` +
+ 				`    --out "$outDir" ` +
+-- 
+2.53.0
+
