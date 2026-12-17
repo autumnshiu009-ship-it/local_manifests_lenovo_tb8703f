@@ -1,0 +1,166 @@
+From ade0cbf739cebc47e8556a8fa5cdc7a0a9a088bc Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Thu, 17 Dec 2026 17:56:06 +0800
+Subject: [PATCH] p8-build83: ignore application overlay transactions for idle
+ timer
+
+Third-party application overlay windows such as Scene's floating FPS monitor (TYPE_APPLICATION_OVERLAY, 2038) redraw about once per second. Each buffer transaction was treated as frame activity and reset the platform idle timer, so a static screen never reached the idle 60 Hz mode while the overlay was visible.
+
+Skip application overlay layers when computing the transaction FrameHint and when retrying unsignaled buffer latches, so only non-overlay activity keeps the display at the active refresh rate.
+
+Change-Id: I5dc921bd35bf1f46bf6b6573615f9c98cee8ab9e
+---
+ services/surfaceflinger/Layer.cpp          |  8 ++++-
+ services/surfaceflinger/Layer.h            |  6 ++++
+ services/surfaceflinger/SurfaceFlinger.cpp | 19 ++++++++++--
+ services/surfaceflinger/SurfaceFlinger.h   |  2 +-
+ services/surfaceflinger/TransactionState.h | 36 +++++++++++-----------
+ 5 files changed, 48 insertions(+), 23 deletions(-)
+
+diff --git a/services/surfaceflinger/Layer.cpp b/services/surfaceflinger/Layer.cpp
+index 195461f47e..1d29e64c16 100644
+--- a/services/surfaceflinger/Layer.cpp
++++ b/services/surfaceflinger/Layer.cpp
+@@ -336,6 +336,11 @@ const char* Layer::getDebugName() const {
+     return mName.c_str();
+ }
+ 
++bool Layer::isApplicationOverlay() const {
++    // WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
++    return static_cast<int32_t>(mWindowType) == 2038;
++}
++
+ // ---------------------------------------------------------------------------
+ // drawing...
+ // ---------------------------------------------------------------------------
+@@ -1471,7 +1476,8 @@ bool Layer::latchBufferImpl(bool& recomputeVisibleRegions, nsecs_t latchTime, bo
+     // try again later
+     if (!fenceHasSignaled()) {
+         SFTRACE_NAME("!fenceHasSignaled()");
+-        mFlinger->onLayerUpdate();
++        mFlinger->onLayerUpdate(isApplicationOverlay() ? SurfaceFlinger::FrameHint::kNone
++                                                       : SurfaceFlinger::FrameHint::kActive);
+         return false;
+     }
+     updateTexImage(latchTime, bgColorOnly);
+diff --git a/services/surfaceflinger/Layer.h b/services/surfaceflinger/Layer.h
+index c234a75693..0a01139c27 100644
+--- a/services/surfaceflinger/Layer.h
++++ b/services/surfaceflinger/Layer.h
+@@ -358,6 +358,12 @@ public:
+ 
+     virtual uid_t getOwnerUid() const { return mOwnerUid; }
+ 
++    // Whether this layer belongs to an application overlay window
++    // (WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY). Such windows are often auxiliary
++    // overlays (e.g. floating FPS counters) that redraw periodically; they should not keep the
++    // display from entering the idle refresh rate.
++    bool isApplicationOverlay() const;
++
+     // Used to check if mUsedVsyncIdForRefreshRateSelection should be expired when it stop updating.
+     nsecs_t mMaxTimeForUseVsyncId = 0;
+     // True when DrawState.useVsyncIdForRefreshRateSelection previously set to true during updating
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 4dce088b14..01a83dbc46 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -4970,7 +4970,20 @@ status_t SurfaceFlinger::setTransactionState(
+         return TransactionSchedule::Late;
+     }(state.flags);
+ 
+-    const auto frameHint = state.isFrameActive() ? FrameHint::kActive : FrameHint::kNone;
++    const auto frameHint = [&state]() {
++        if (!state.displays.empty()) return FrameHint::kActive;
++        for (const auto& resolvedState : state.states) {
++            if (!TransactionState::isLayerStateFrameActive(resolvedState)) continue;
++            if (!resolvedState.state.surface) return FrameHint::kActive;
++            sp<Layer> layer = LayerHandle::getLayer(resolvedState.state.surface);
++            // Application overlay windows (e.g. floating FPS counters) often redraw periodically
++            // while the screen is otherwise static. Ignore their transactions for idle-timer
++            // purposes so that they don't keep the display at the active refresh rate.
++            if (layer != nullptr && layer->isApplicationOverlay()) continue;
++            return FrameHint::kActive;
++        }
++        return FrameHint::kNone;
++    }();
+     {
+         // Transactions are added via a lockless queue and does not need to be added from the main
+         // thread.
+@@ -7981,8 +7994,8 @@ void SurfaceFlinger::onLayerDestroyed(Layer* layer) {
+     mScheduler->onLayerDestroyed(layer);
+ }
+ 
+-void SurfaceFlinger::onLayerUpdate() {
+-    scheduleCommit(FrameHint::kActive);
++void SurfaceFlinger::onLayerUpdate(FrameHint hint) {
++    scheduleCommit(hint);
+ }
+ 
+ status_t SurfaceFlinger::setGlobalShadowSettings(const half4& ambientColor, const half4& spotColor,
+diff --git a/services/surfaceflinger/SurfaceFlinger.h b/services/surfaceflinger/SurfaceFlinger.h
+index 44856aef68..a211a3fdb6 100644
+--- a/services/surfaceflinger/SurfaceFlinger.h
++++ b/services/surfaceflinger/SurfaceFlinger.h
+@@ -298,7 +298,7 @@ public:
+ 
+     void onLayerFirstRef(Layer*);
+     void onLayerDestroyed(Layer*);
+-    void onLayerUpdate();
++    void onLayerUpdate(FrameHint hint = FrameHint::kActive);
+ 
+     // Called when all clients have released all their references to
+     // this layer. The layer may still be kept alive by its parents but
+diff --git a/services/surfaceflinger/TransactionState.h b/services/surfaceflinger/TransactionState.h
+index e5d648194f..8cc30aee02 100644
+--- a/services/surfaceflinger/TransactionState.h
++++ b/services/surfaceflinger/TransactionState.h
+@@ -104,28 +104,28 @@ struct TransactionState {
+     // TODO(b/185535769): Remove FrameHint. Instead, reset the idle timer (of the relevant physical
+     // display) on the main thread if commit leads to composite. Then, RefreshRateOverlay should be
+     // able to setFrameRate once, rather than for each transaction.
++    static bool isLayerStateFrameActive(const ResolvedComposerState& state) {
++        const bool frameRateChanged = state.state.what & layer_state_t::eFrameRateChanged;
++        if (FlagManager::getInstance().vrr_bugfix_24q4()) {
++            const bool frameRateIsNoVote = frameRateChanged &&
++                    state.state.frameRateCompatibility == ANATIVEWINDOW_FRAME_RATE_NO_VOTE;
++            const bool frameRateCategoryChanged =
++                    state.state.what & layer_state_t::eFrameRateCategoryChanged;
++            const bool frameRateCategoryIsNoPreference = frameRateCategoryChanged &&
++                    state.state.frameRateCategory ==
++                            ANATIVEWINDOW_FRAME_RATE_CATEGORY_NO_PREFERENCE;
++            return !frameRateIsNoVote && !frameRateCategoryIsNoPreference;
++        } else {
++            return !frameRateChanged ||
++                    state.state.frameRateCompatibility != ANATIVEWINDOW_FRAME_RATE_NO_VOTE;
++        }
++    }
++
+     bool isFrameActive() const {
+         if (!displays.empty()) return true;
+ 
+         for (const auto& state : states) {
+-            const bool frameRateChanged = state.state.what & layer_state_t::eFrameRateChanged;
+-            if (FlagManager::getInstance().vrr_bugfix_24q4()) {
+-                const bool frameRateIsNoVote = frameRateChanged &&
+-                        state.state.frameRateCompatibility == ANATIVEWINDOW_FRAME_RATE_NO_VOTE;
+-                const bool frameRateCategoryChanged =
+-                        state.state.what & layer_state_t::eFrameRateCategoryChanged;
+-                const bool frameRateCategoryIsNoPreference = frameRateCategoryChanged &&
+-                        state.state.frameRateCategory ==
+-                                ANATIVEWINDOW_FRAME_RATE_CATEGORY_NO_PREFERENCE;
+-                if (!frameRateIsNoVote && !frameRateCategoryIsNoPreference) {
+-                    return true;
+-                }
+-            } else {
+-                if (!frameRateChanged ||
+-                    state.state.frameRateCompatibility != ANATIVEWINDOW_FRAME_RATE_NO_VOTE) {
+-                    return true;
+-                }
+-            }
++            if (isLayerStateFrameActive(state)) return true;
+         }
+ 
+         return false;
+-- 
+2.53.0
+
