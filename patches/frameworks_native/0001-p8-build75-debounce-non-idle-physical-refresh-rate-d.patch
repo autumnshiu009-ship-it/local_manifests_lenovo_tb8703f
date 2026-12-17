@@ -8,12 +8,12 @@ Add opt-in debug.sf.refresh_rate_downgrade_delay_ms (default 0 / disabled) to de
 
 Change-Id: Ieef6a418599d33a07e0c9384157222b42e47aa2b
 ---
- .../surfaceflinger/Scheduler/Scheduler.cpp    | 53 ++++++++++++++++++-
- services/surfaceflinger/Scheduler/Scheduler.h |  9 ++++
- 2 files changed, 61 insertions(+), 1 deletion(-)
+ services/surfaceflinger/Scheduler/Scheduler.cpp | 62 ++++++++++++++++++++++++-
+ services/surfaceflinger/Scheduler/Scheduler.h   |  9 ++++
+ 2 files changed, 70 insertions(+), 1 deletion(-)
 
 diff --git a/services/surfaceflinger/Scheduler/Scheduler.cpp b/services/surfaceflinger/Scheduler/Scheduler.cpp
-index 4da76f6..1565189 100644
+index 4da76f6ecc..8b3b4da41d 100644
 --- a/services/surfaceflinger/Scheduler/Scheduler.cpp
 +++ b/services/surfaceflinger/Scheduler/Scheduler.cpp
 @@ -76,6 +76,7 @@ Scheduler::~Scheduler() {
@@ -85,7 +85,20 @@ index 4da76f6..1565189 100644
  
      {
          std::scoped_lock lock(mPolicyLock);
-@@ -1166,6 +1191,32 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
+@@ -1149,10 +1174,12 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
+ 
+         DisplayModeChoiceMap modeChoices;
+         ftl::Optional<FrameRateMode> modeOpt;
++        PhysicalDisplayId pacesetterId;
+         {
+             std::scoped_lock lock(mDisplayLock);
+             ftl::FakeGuard guard(kMainThreadContext);
+ 
++            pacesetterId = *mPacesetterDisplayId;
+             modeChoices = chooseDisplayModes();
+ 
+             // TODO(b/240743786): The pacesetter display's mode must change for any
+@@ -1166,6 +1193,36 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
                              .value();
          }
  
@@ -103,11 +116,15 @@ index 4da76f6..1565189 100644
 +                mPolicy.downgradePendingSince = now;
 +                armDowngradeTimer = true;
 +                modeOpt = mPolicy.modeOpt;
++                modeChoices.get(pacesetterId).transform(
++                        [&](DisplayModeChoice& choice) { choice.mode = *modeOpt; });
 +            } else if ((now - *mPolicy.downgradePendingSince) + kTolerance < mDowngradeDelay) {
 +                if constexpr (std::is_same_v<S, uint64_t>) {
 +                    armDowngradeTimer = true;
 +                }
 +                modeOpt = mPolicy.modeOpt;
++                modeChoices.get(pacesetterId).transform(
++                        [&](DisplayModeChoice& choice) { choice.mode = *modeOpt; });
 +            } else {
 +                mPolicy.downgradePendingSince.reset();
 +            }
@@ -118,7 +135,7 @@ index 4da76f6..1565189 100644
          modeRequests.reserve(modeChoices.size());
          for (auto& [id, choice] : modeChoices) {
              modeRequests.emplace_back(
-@@ -1187,6 +1238,9 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
+@@ -1187,6 +1244,9 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
              emitModeChangeIfNeeded();
          }
      }
