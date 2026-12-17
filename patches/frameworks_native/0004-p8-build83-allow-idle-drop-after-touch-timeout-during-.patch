@@ -1,0 +1,82 @@
+From bba0399f49c7deef57c5b5d672be0db05a10bc1a Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Thu, 17 Dec 2026 18:06:51 +0800
+Subject: [PATCH] p8-build83: allow idle drop after touch timeout during video
+ playback
+
+Bilibili and similar video apps keep posting buffers at every vsync, so each frame resets the platform idle timer and the panel stays at 90 Hz even when the user has not touched the screen for a long time.
+
+Add opt-in debug.sf.idle_on_touch_timeout (enabled in system.prop): treat touch-timer expiration as the idle signal so the display drops to the idle 60 Hz mode 3s after the last touch. Explicit layer frame-rate votes still take precedence over idle.
+
+Change-Id: Iec851ba137c16ab2c534bae0ffa734b3340c3427
+---
+ .../surfaceflinger/Scheduler/RefreshRateSelector.cpp     | 7 ++-----
+ services/surfaceflinger/Scheduler/Scheduler.cpp          | 9 ++++++++-
+ services/surfaceflinger/Scheduler/Scheduler.h            | 4 ++++
+ 3 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp b/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp
+index 97f1f8ff31..af87c13c5b 100644
+--- a/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp
++++ b/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp
+@@ -660,11 +660,8 @@ auto RefreshRateSelector::getRankedFrameRatesLocked(const std::vector<LayerRequi
+         return {ranking, GlobalSignals{.touch = true}};
+     }
+ 
+-    // If the primary range consists of a single refresh rate then we can only
+-    // move out the of range if layers explicitly request a different refresh
+-    // rate.
+-    if (!signals.touch && signals.idle &&
+-        !(policy->primaryRangeIsSingleRate() && hasExplicitVoteLayers)) {
++    // Idle selects the lowest refresh rate unless a layer explicitly requests a frame rate.
++    if (!signals.touch && signals.idle && !hasExplicitVoteLayers) {
+         ALOGV("Idle");
+         const auto ranking = rankFrameRates(activeMode.getGroup(), RefreshRateOrder::Ascending);
+         SFTRACE_FORMAT_INSTANT("%s (Idle)", to_string(ranking.front().frameRateMode.fps).c_str());
+diff --git a/services/surfaceflinger/Scheduler/Scheduler.cpp b/services/surfaceflinger/Scheduler/Scheduler.cpp
+index 8b3b4da41d..ed041b3fac 100644
+--- a/services/surfaceflinger/Scheduler/Scheduler.cpp
++++ b/services/surfaceflinger/Scheduler/Scheduler.cpp
+@@ -124,6 +124,8 @@ void Scheduler::startTimers() {
+                 [this] { downgradeTimerCallback(TimerState::Expired); });
+         mDowngradeTimer->start();
+     }
++
++    mIdleOnTouchTimeout = base::GetBoolProperty("debug.sf.idle_on_touch_timeout"s, false);
+ }
+ 
+ void Scheduler::setPacesetterDisplay(PhysicalDisplayId pacesetterId) {
+@@ -1299,9 +1301,14 @@ GlobalSignals Scheduler::makeGlobalSignals() const {
+     const bool powerOnImminent = mDisplayPowerTimer &&
+             (mPolicy.displayPowerMode != hal::PowerMode::ON ||
+              mPolicy.displayPowerTimer == TimerState::Reset);
++    // With mIdleOnTouchTimeout, touch inactivity also counts as idle. Apps that keep drawing
++    // (such as a video player rendering at the display rate) reset the platform idle timer on
++    // every frame, which previously prevented the display from dropping to 60 Hz.
++    const bool touchIdle = mIdleOnTouchTimeout && mTouchTimer &&
++            mPolicy.touch == TouchState::Inactive;
+ 
+     return {.touch = mTouchTimer && mPolicy.touch == TouchState::Active,
+-            .idle = mPolicy.idleTimer == TimerState::Expired,
++            .idle = mPolicy.idleTimer == TimerState::Expired || touchIdle,
+             .powerOnImminent = powerOnImminent};
+ }
+ 
+diff --git a/services/surfaceflinger/Scheduler/Scheduler.h b/services/surfaceflinger/Scheduler/Scheduler.h
+index 3c0b9efb2e..d3146fa404 100644
+--- a/services/surfaceflinger/Scheduler/Scheduler.h
++++ b/services/surfaceflinger/Scheduler/Scheduler.h
+@@ -501,6 +501,10 @@ private:
+     ftl::Optional<OneShotTimer> mDowngradeTimer;
+     std::chrono::milliseconds mDowngradeDelay{0};
+ 
++    // When enabled (debug.sf.idle_on_touch_timeout), treat touch-timer expiration as idle so
++    // continuously redrawing content (e.g. video playback) can still drop to the idle mode.
++    bool mIdleOnTouchTimeout{false};
++
+     // Injected delay prior to compositing, for simulating jank.
+     float mPacesetterFrameDurationFractionToSkip GUARDED_BY(kMainThreadContext) = 0.f;
+ 
+-- 
+2.53.0
+
