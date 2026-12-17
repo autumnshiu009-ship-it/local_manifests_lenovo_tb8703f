@@ -31,7 +31,7 @@ set -euo pipefail
 
 PROJ=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BASE=${P8_TWRP_BASE:-$PROJ/logs/signed-twrp-67.img}
-BOOT_SIG=${P8_BOOT_SIG:-$PROJ/../tb8703f/backups/2026-12-02/boot.sig}
+BOOT_SIG="${P8_BOOT_SIG:-${BOOT_SIG:-$PROJ/../tb8703f/backups/2026-12-02/boot.sig}}"
 FIX_SCRIPT=${P8_FIX_BOOT_SIGN:-$PROJ/scripts/fix_boot_sign.sh}
 MAGISKBOOT=${P8_MAGISKBOOT:-$PROJ/tools/magiskboot-v31.1}
 OUT_DIR=${P8_OUT_DIR:-$PROJ/out}

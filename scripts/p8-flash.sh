@@ -98,11 +98,42 @@ validate_signed_boot() {
     magic="$(head -c 8 "$img" | tr -d '\0')"
     [ "$magic" = "ANDROID!" ] || die "boot image missing ANDROID! header magic: $img"
 
+    local sig_off
+    sig_off="$(python3 - "$img" "$BOOT_SIG_LEN" "$BOOT_MAX_UNSIGNED" <<'PY'
+import struct, sys
+path, sig_len, max_unsigned = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(path, "rb") as f:
+    hdr = f.read(64)
+if len(hdr) < 64 or hdr[:8] != b"ANDROID!":
+    sys.exit("invalid ANDROID! header")
+kernel_size = struct.unpack_from("<I", hdr, 8)[0]
+ramdisk_size = struct.unpack_from("<I", hdr, 16)[0]
+second_size = struct.unpack_from("<I", hdr, 24)[0]
+page_size = struct.unpack_from("<I", hdr, 36)[0]
+dt_size = struct.unpack_from("<I", hdr, 40)[0]
+if page_size != 2048:
+    sys.exit(f"unsupported page_size={page_size}")
+if dt_size != 0:
+    sys.exit(f"unsupported header_version/dt_size={dt_size}")
+if kernel_size == 0 or ramdisk_size == 0:
+    sys.exit("kernel_size or ramdisk_size is zero")
+pages = lambda n: (n + page_size - 1) // page_size
+sig_off = page_size * (1 + pages(kernel_size) + pages(ramdisk_size) + pages(second_size) + pages(dt_size))
+if sig_off > max_unsigned:
+    sys.exit(f"sig_off {sig_off} exceeds max unsigned limit {max_unsigned}")
+print(sig_off)
+PY
+)" || die "boot image header validation failed: $img"
+
+    if [ "$sz" -ne $((sig_off + BOOT_SIG_LEN)) ]; then
+        die "boot image size $sz != aboot sig_off($sig_off) + $BOOT_SIG_LEN (zero-padding before boot.sig will trigger 900E); refusing to flash"
+    fi
+
     tail_sha="$(tail -c "$BOOT_SIG_LEN" "$img" | sha256sum | awk '{print $1}')"
     if [ "$tail_sha" != "$BOOT_SIG_SHA256" ]; then
         die "boot image trailing ${BOOT_SIG_LEN}B SHA256 ($tail_sha) != stock boot.sig ($BOOT_SIG_SHA256); refusing to flash unsigned/mismatched boot on locked bootloader"
     fi
-    log "validated signed boot image: $img (size=$sz, boot.sig OK)"
+    log "validated signed boot image: $img (size=$sz, sig_off=$sig_off, boot.sig OK)"
 }
 
 validate_ota_zip() {
@@ -195,7 +226,7 @@ chunked_push() {
         die "full-file SHA256 mismatch for $remote_path: local=$fsha remote=${remote_sha:-empty}"
     fi
 
-    adb_cmd shell "mv -f '$remote_assembled' '$remote_path' && rmdir '$remote_dir' 2>/dev/null || rm -rf '$remote_dir'" \
+    adb_cmd shell "mv -f '$remote_assembled' '$remote_path' && { rmdir '$remote_dir' 2>/dev/null || rm -rf '$remote_dir'; }" \
         || die "failed to move assembled file to $remote_path"
     rm -rf "$split_dir"
     log "push verified OK: $remote_path (sha256=$fsha)"
@@ -208,7 +239,11 @@ wait_bcb_cleared() {
     local misc_dev="/dev/block/bootdevice/by-name/misc"
     local i bcb
     for i in $(seq 1 25); do
-        bcb="$(adb_cmd shell "dd if='$misc_dev' bs=64 count=1 2>/dev/null | tr -dc 'a-zA-Z0-9_-'" 2>/dev/null | tr -d '\r' || true)"
+        if ! bcb="$(adb_cmd shell "dd if='$misc_dev' bs=64 count=1 2>/dev/null | tr -dc 'a-zA-Z0-9_-'" 2>/dev/null)"; then
+            sleep 1
+            continue
+        fi
+        bcb="$(printf '%s' "$bcb" | tr -d '\r')"
         case "$bcb" in
             *boot-recovery*)
                 if [ "$i" -eq 1 ]; then
@@ -370,6 +405,9 @@ cmd_rom() {
     remote_boot="/tmp/p8-boot-$$.img"
     REMOTE_CLEANUP_PATHS+=("$remote_ota" "$remote_boot")
 
+    adb_cmd shell "test -d /sdcard && touch /sdcard/.p8-write-test-$$ && rm -f /sdcard/.p8-write-test-$$" >/dev/null 2>&1 \
+        || die "/sdcard is not mounted or not writable in TWRP; mount/decrypt /data or format userdata first"
+
     chunked_push "$ota_zip" "$remote_ota" "${chunk_size:-16M}"
     chunked_push "$boot_img" "$remote_boot" "2M"
 
@@ -378,11 +416,13 @@ cmd_rom() {
     local rc=0
     adb_cmd shell "twrp install '$remote_ota'" > "$twrp_log" 2>&1 || rc=$?
     tail -n 20 "$twrp_log" || true
-    if [ "$rc" -ne 0 ]; then
-        die "twrp install exited with status $rc (full log was captured before cleanup)"
-    fi
-    if grep -qE 'Error installing zip file|Updater process ended with ERROR|Failed to map file' "$twrp_log"; then
-        die "twrp install reported an error in output; refusing to proceed"
+    if [ "$rc" -ne 0 ] || grep -qE 'Error installing zip file|Updater process ended with ERROR|Failed to map file' "$twrp_log"; then
+        local saved_log="${TMPDIR:-/tmp}/p8-twrp-install-failed-$$.log"
+        cp -f "$twrp_log" "$saved_log" 2>/dev/null || true
+        if [ "$rc" -ne 0 ]; then
+            die "twrp install exited with status $rc (full log saved to $saved_log)"
+        fi
+        die "twrp install reported an error in output; refusing to proceed (full log saved to $saved_log)"
     fi
     log "twrp install succeeded"
 

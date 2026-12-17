@@ -12,10 +12,10 @@ Change-Id: I83f6a59c5fc1c06d6078c20455215f9f56909e9c
  1 file changed, 35 insertions(+), 1 deletion(-)
 
 diff --git a/services/audiopolicy/enginedefault/src/Engine.cpp b/services/audiopolicy/enginedefault/src/Engine.cpp
-index b6d95929e5..f42ee6e4a5 100644
+index b6d9592..3309092 100644
 --- a/services/audiopolicy/enginedefault/src/Engine.cpp
 +++ b/services/audiopolicy/enginedefault/src/Engine.cpp
-@@ -38,6 +38,15 @@
+@@ -38,6 +38,17 @@
  
  namespace android::audio_policy {
  
@@ -25,13 +25,15 @@ index b6d95929e5..f42ee6e4a5 100644
 +}
 +
 +static bool isMediaUsage(const audio_attributes_t& attributes) {
-+    return attributes.usage == AUDIO_USAGE_MEDIA || attributes.usage == AUDIO_USAGE_GAME;
++    return attributes.usage == AUDIO_USAGE_MEDIA
++            || attributes.usage == AUDIO_USAGE_GAME
++            || attributes.usage == AUDIO_USAGE_UNKNOWN;
 +}
 +
  static const std::vector<legacy_strategy_map>& getLegacyStrategy() {
      static const std::vector<legacy_strategy_map> legacyStrategy = getLegacyStrategyMap();
      return legacyStrategy;
-@@ -837,6 +846,18 @@ DeviceVector Engine::getDevicesForProductStrategy(product_strategy_t strategy) c
+@@ -837,6 +848,18 @@ DeviceVector Engine::getDevicesForProductStrategy(product_strategy_t strategy) c
      DeviceVector preferredAvailableDevVec =
              getPreferredAvailableDevicesForProductStrategy(availableOutputDevices, strategy);
      if (!preferredAvailableDevVec.isEmpty()) {
@@ -50,7 +52,7 @@ index b6d95929e5..f42ee6e4a5 100644
          // When the device speaker is selected for a call and an analog dock audio accessory
          // (e.g. a Moto Mods speaker) is connected with media routed to it (FORCE_ANALOG_DOCK),
          // use the dock as the speaker, like Motorola's stock audio policy did.
-@@ -866,13 +887,21 @@ DeviceVector Engine::getOutputDevicesForAttributes(const audio_attributes_t &att
+@@ -866,13 +889,21 @@ DeviceVector Engine::getOutputDevicesForAttributes(const audio_attributes_t &att
                                                     const sp<DeviceDescriptor> &preferredDevice,
                                                     bool fromCache) const
  {
@@ -73,7 +75,7 @@ index b6d95929e5..f42ee6e4a5 100644
      const SwAudioOutputCollection &outputs = getApmObserver()->getOutputs();
      //
      // @TODO: what is the priority of explicit routing? Shall it be considered first as it used to
-@@ -882,6 +911,11 @@ DeviceVector Engine::getOutputDevicesForAttributes(const audio_attributes_t &att
+@@ -882,6 +913,11 @@ DeviceVector Engine::getOutputDevicesForAttributes(const audio_attributes_t &att
      // case the last active client route is used
      sp<DeviceDescriptor> device = findPreferredDevice(outputs, strategy, availableOutputDevices);
      if (device != nullptr) {
@@ -87,4 +89,3 @@ index b6d95929e5..f42ee6e4a5 100644
  
 -- 
 2.53.0
-

@@ -1,7 +1,7 @@
 From 6b579f6a9b10ca9c008af91b21f8c764eec1c0e6 Mon Sep 17 00:00:00 2001
 From: P8 build <p8-build@localhost>
 Date: Sat, 12 Dec 2026 10:43:44 +0800
-Subject: [PATCH 1/2] p8-build70: China SettingsProvider defaults and WM
+Subject: [PATCH] p8-build70: China SettingsProvider defaults and WM
  adjustments
 
 Change-Id: I0cf3eb87119dbdf73a37ad9495837fc2f09f8ecb

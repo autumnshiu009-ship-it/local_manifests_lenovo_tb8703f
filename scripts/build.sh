@@ -10,7 +10,7 @@
 set -eo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC="$PROJ/src"
+SRC="${SRC:-$PROJ/src}"
 JOBS="${1:-4}"
 BUILD_TARGET="${BUILD_TARGET:-bacon}"
 BUILD_VARIANT="${BUILD_VARIANT:-userdebug}"
@@ -20,10 +20,18 @@ if [ ! -d "$SRC/build" ]; then
     exit 1
 fi
 
-# Android 15 要求 JDK 21（系统只有 JDK 17/25 的 javac；用户级 JDK 21 已备好）
+# Android 15 要求 JDK 21；优先使用显式 JAVA_HOME，其次探测 $HOME/tools/jdk21 与系统标准路径
+if [ -z "${JAVA_HOME:-}" ]; then
+    for cand in "$HOME/tools/jdk21" /usr/lib/jvm/java-21-openjdk-amd64 /usr/lib/jvm/temurin-21-jdk-amd64; do
+        if [ -x "$cand/bin/java" ]; then
+            JAVA_HOME="$cand"
+            break
+        fi
+    done
+fi
 export JAVA_HOME="${JAVA_HOME:-$HOME/tools/jdk21}"
 if [ ! -x "$JAVA_HOME/bin/java" ]; then
-    echo "错误：找不到 $JAVA_HOME/bin/java" >&2
+    echo "错误：找不到 $JAVA_HOME/bin/java（请设置 JAVA_HOME 指向 JDK 21）" >&2
     exit 1
 fi
 
@@ -85,7 +93,10 @@ if [ "$BUILD_TARGET" = "bacon" ]; then
     # The build system can leave the previous date's zip hardlinked to the new one
     # with an identical mtime; sort by version (date) and take the newest name.
     shopt -s nullglob
-    zips=(out/target/product/TB8703F/P8-8703f-*.zip)
+    zips=(out/target/product/TB8703F/P8-8703-*.zip)
+    if [ ${#zips[@]} -eq 0 ]; then
+        zips=(out/target/product/TB8703F/P8-8703f-*.zip)
+    fi
     if [ ${#zips[@]} -eq 0 ]; then
         zips=(out/target/product/TB8703F/lineage-22.2-*.zip)
     fi

@@ -1,20 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Lenovo P8 (TB-8703F, WiFi-only, APQ8053/MSM8953) — LineageOS 22.2 (Android 15)
+  Lenovo P8 (TB-8703F APQ8053 Wi-Fi / TB-8703N MSM8953 LTE) — LineageOS 22.2 (Android 15)
   Based on DeclanShao's TB-8703N lineage-20.0 trees, ported to LineageOS 22.2
-  with 60/90Hz VFP DFPS dual refresh rate, WiFi-only cleanup, Dolby/mic fixes.
+  with unified TB-8703F/TB-8703N support, 60/90Hz VFP DFPS, Dolby/audio/GPS fixes.
 
-  Usage:
-    mkdir -p .repo/local_manifests
-    cp local_manifest.xml .repo/local_manifests/tb8703f.xml
-    repo sync -c -j$(nproc) --no-clone-bundle --no-tags
-    ./apply-patches.sh /path/to/lineage-22.2
+  See README.md for repo sync and apply-patches.sh usage.
 -->
 <manifest>
     <remote name="p8-github"
             fetch="https://github.com/autumnshiu009-ship-it" />
 
-    <!-- Device tree (TB-8703F WiFi-only) -->
+    <!-- Device tree (unified TB-8703F / TB-8703N) -->
     <project path="device/lenovo/TB8703F"
              name="android_device_lenovo_TB8703F"
              remote="p8-github"

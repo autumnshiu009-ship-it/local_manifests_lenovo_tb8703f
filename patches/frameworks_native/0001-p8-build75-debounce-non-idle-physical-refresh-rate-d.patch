@@ -13,7 +13,7 @@ Change-Id: Ieef6a418599d33a07e0c9384157222b42e47aa2b
  2 files changed, 61 insertions(+), 1 deletion(-)
 
 diff --git a/services/surfaceflinger/Scheduler/Scheduler.cpp b/services/surfaceflinger/Scheduler/Scheduler.cpp
-index 4da76f6ecc..4d875b8ec9 100644
+index 4da76f6..1565189 100644
 --- a/services/surfaceflinger/Scheduler/Scheduler.cpp
 +++ b/services/surfaceflinger/Scheduler/Scheduler.cpp
 @@ -76,6 +76,7 @@ Scheduler::~Scheduler() {
@@ -85,7 +85,7 @@ index 4da76f6ecc..4d875b8ec9 100644
  
      {
          std::scoped_lock lock(mPolicyLock);
-@@ -1166,6 +1191,29 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
+@@ -1166,6 +1191,32 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
                              .value();
          }
  
@@ -104,6 +104,9 @@ index 4da76f6ecc..4d875b8ec9 100644
 +                armDowngradeTimer = true;
 +                modeOpt = mPolicy.modeOpt;
 +            } else if ((now - *mPolicy.downgradePendingSince) + kTolerance < mDowngradeDelay) {
++                if constexpr (std::is_same_v<S, uint64_t>) {
++                    armDowngradeTimer = true;
++                }
 +                modeOpt = mPolicy.modeOpt;
 +            } else {
 +                mPolicy.downgradePendingSince.reset();
@@ -115,7 +118,7 @@ index 4da76f6ecc..4d875b8ec9 100644
          modeRequests.reserve(modeChoices.size());
          for (auto& [id, choice] : modeChoices) {
              modeRequests.emplace_back(
-@@ -1187,6 +1235,9 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
+@@ -1187,6 +1238,9 @@ auto Scheduler::applyPolicy(S Policy::*statePtr, T&& newState) -> GlobalSignals
              emitModeChangeIfNeeded();
          }
      }

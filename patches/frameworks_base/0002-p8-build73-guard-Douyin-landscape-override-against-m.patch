@@ -1,7 +1,7 @@
 From 2bff3d919d9ca8d9166118850bfb3d6d804d34a2 Mon Sep 17 00:00:00 2001
 From: autumn <autumn@local>
 Date: Sat, 12 Dec 2026 16:44:09 +0800
-Subject: [PATCH 2/2] p8-build73: guard Douyin landscape override against
+Subject: [PATCH] p8-build73: guard Douyin landscape override against
  multi-window and fixed portrait
 
 Change-Id: I6e332d460d8feebb39767d45a858be45ad02eabc

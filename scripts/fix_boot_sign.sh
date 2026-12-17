@@ -32,6 +32,7 @@ SIG=${2:-/boot.sig}
 
 SIG_SIZE=1320
 SIG_HEAD=30820524
+BOOT_SIG_AUTH_MAX=21112832
 BOOT_PART_MAX=67108864
 
 die() {
@@ -70,7 +71,7 @@ for field in "$KERNEL_SIZE" "$RAMDISK_SIZE" "$SECOND_SIZE" "$PAGE_SIZE" "$DT_SIZ
 done
 
 case "$PAGE_SIZE" in
-    512|1024|2048|4096|8192|16384|32768|65536) ;;
+    2048|4096|8192|16384|32768|65536) ;;
     *) die "invalid page_size '$PAGE_SIZE'" ;;
 esac
 [ "$KERNEL_SIZE" -gt 0 ] || die "kernel_size is zero"
@@ -85,6 +86,8 @@ SIG_PAGE=$(( 1 + $(pages "$KERNEL_SIZE") + $(pages "$RAMDISK_SIZE") \
               + $(pages "$SECOND_SIZE") + $(pages "$DT_SIZE") ))
 SIG_OFF=$(( SIG_PAGE * PAGE_SIZE ))
 
+[ "$SIG_OFF" -le "$BOOT_SIG_AUTH_MAX" ] \
+    || die "computed sig_off $SIG_OFF exceeds stock boot.sig authenticated limit $BOOT_SIG_AUTH_MAX"
 [ $(( SIG_OFF + SIG_SIZE )) -le "$BOOT_PART_MAX" ] \
     || die "computed sig_off $SIG_OFF is outside the 64 MiB boot partition"
 

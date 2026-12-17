@@ -51,10 +51,10 @@ index f47032321f01..edc775e0b56c 100644
    <java-symbol type="bool" name="config_enableViewGroupScalingFading"/>
  
 diff --git a/services/core/java/com/android/server/WiredAccessoryManager.java b/services/core/java/com/android/server/WiredAccessoryManager.java
-index c7cfa8f2e364..e6e9b872b7a8 100644
+index c7cfa8f..5a3f5ad 100644
 --- a/services/core/java/com/android/server/WiredAccessoryManager.java
 +++ b/services/core/java/com/android/server/WiredAccessoryManager.java
-@@ -88,6 +88,10 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+@@ -88,8 +88,14 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
      private static final String INTF_HDMI = "HDMI";
      private static final int MSG_NEW_DEVICE_STATE = 1;
      private static final int MSG_SYSTEM_READY = 2;
@@ -64,31 +64,38 @@ index c7cfa8f2e364..e6e9b872b7a8 100644
 +    private static final long HEADSET_DISCONNECT_DEBOUNCE_MS = 1200;
  
      private final Object mLock = new Object();
++    private boolean mDisconnectPending;
++    private int mDisconnectSeq;
  
-@@ -238,6 +242,12 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+     private final WakeLock mWakeLock;  // held while there is a pending route change
+     private final AudioManager mAudioManager;
+@@ -238,6 +244,13 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
          boolean usbStateChange = true;
          boolean dpBitState = (mHeadsetState & BIT_HDMI_AUDIO) > 0;
          boolean dpCountState = mDpCount != 0;
-+        if (!isSynchronous && newName.startsWith(NAME_H2W) && h2w_headset != 0
-+                && mHandler.hasMessages(MSG_HEADSET_DISCONNECT)) {
-+            // Headset is still/again present: cancel a pending disconnect.
-+            mHandler.removeMessages(MSG_HEADSET_DISCONNECT);
-+            mWakeLock.release();
++        if (newName.startsWith(NAME_H2W) && h2w_headset != 0 && mDisconnectPending) {
++            // Headset is still/again present: invalidate any pending disconnect
++            // under mLock without releasing mWakeLock here (handleMessage always
++            // performs the matching release for each acquired wake lock).
++            mDisconnectPending = false;
++            mDisconnectSeq++;
 +        }
          if (LOG) {
              Slog.v(TAG, "newName=" + newName
                      + " newState=" + newState
-@@ -283,6 +293,18 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+@@ -283,6 +296,20 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
              }
          }
  
 +        if (!isSynchronous && newName.startsWith(NAME_H2W) && h2wStateChange
 +                && h2w_headset == 0
 +                && (mHeadsetState & (BIT_HEADSET | BIT_HEADSET_NO_MIC | BIT_LINEOUT)) != 0) {
-+            if (!mHandler.hasMessages(MSG_HEADSET_DISCONNECT)) {
++            if (!mDisconnectPending) {
++                mDisconnectPending = true;
++                int seq = ++mDisconnectSeq;
 +                mWakeLock.acquire();
-+                Message msg = mHandler.obtainMessage(MSG_HEADSET_DISCONNECT, 0,
-+                        mHeadsetState, newName + "/" + address);
++                Message msg = mHandler.obtainMessage(MSG_HEADSET_DISCONNECT, seq,
++                        0, newName + "/" + address);
 +                mHandler.sendMessageDelayed(msg, HEADSET_DISCONNECT_DEBOUNCE_MS);
 +            }
 +            return;
@@ -97,18 +104,21 @@ index c7cfa8f2e364..e6e9b872b7a8 100644
          if (isSynchronous) {
              setDevicesState(headsetState, mHeadsetState, "");
          } else {
-@@ -325,6 +347,18 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+@@ -325,6 +352,21 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
                      onSystemReady();
                      mWakeLock.release();
                      break;
 +                case MSG_HEADSET_DISCONNECT:
 +                    synchronized (mLock) {
-+                        int oldState = mHeadsetState;
-+                        int newState = oldState
-+                                & ~(BIT_HEADSET | BIT_HEADSET_NO_MIC | BIT_LINEOUT);
-+                        if (oldState != newState) {
-+                            mHeadsetState = newState;
-+                            setDevicesState(newState, oldState, (String) msg.obj);
++                        if (mDisconnectPending && msg.arg1 == mDisconnectSeq) {
++                            mDisconnectPending = false;
++                            int oldState = mHeadsetState;
++                            int newState = oldState
++                                    & ~(BIT_HEADSET | BIT_HEADSET_NO_MIC | BIT_LINEOUT);
++                            if (oldState != newState) {
++                                mHeadsetState = newState;
++                                setDevicesState(newState, oldState, (String) msg.obj);
++                            }
 +                        }
 +                    }
 +                    mWakeLock.release();

@@ -63,7 +63,10 @@ BOOT_PARTITION_MAX_SIZE=67108864   # 64 MiB boot partition
 ZIP=${2:-}
 if [ -z "$ZIP" ]; then
     shopt -s nullglob
-    candidates=("$OUT_DIR"/P8-8703f-*"$BUILD"*.zip "$OUT_DIR"/lineage-*"$BUILD"*.zip)
+    candidates=("$OUT_DIR"/P8-8703-*"$BUILD"*.zip)
+    if [ ${#candidates[@]} -eq 0 ]; then
+        candidates=("$OUT_DIR"/P8-8703f-*"$BUILD"*.zip "$OUT_DIR"/lineage-*"$BUILD"*.zip)
+    fi
     shopt -u nullglob
     if [ ${#candidates[@]} -gt 0 ]; then
         ZIP=$(ls -1t -- "${candidates[@]}" | sed -n '1p')
@@ -176,7 +179,7 @@ eval "$HDR"
 BOOT_SIG_OFF=$SIG_OFF
 log "boot.img: size=$BOOT_SIZE sha256=$BOOT_SHA header=v$HEADER_VERSION page=$PAGE_SIZE kernel=$KERNEL_SIZE ramdisk=$RAMDISK_SIZE sig_off=$BOOT_SIG_OFF"
 
-[ "$BOOT_SIZE" -lt "$MAGISK_PATCHED_MAX_SIZE" ] \
+[ "$BOOT_SIZE" -le "$MAGISK_PATCHED_MAX_SIZE" ] \
     || die "boot.img size $BOOT_SIZE >= stock boot.sig authenticated limit $MAGISK_PATCHED_MAX_SIZE"
 [ $((BOOT_SIZE + 1320)) -le "$BOOT_PARTITION_MAX_SIZE" ] \
     || die "signed boot size $((BOOT_SIZE + 1320)) > boot partition max $BOOT_PARTITION_MAX_SIZE"

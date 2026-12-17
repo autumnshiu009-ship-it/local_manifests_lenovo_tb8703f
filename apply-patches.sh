@@ -27,25 +27,58 @@ declare -a MAP=(
   "vendor_lineage:vendor/lineage"
 )
 
+TMP_INDEX=""
+cleanup() {
+  [ -n "$TMP_INDEX" ] && rm -f "$TMP_INDEX"
+}
+trap cleanup EXIT
+
+is_patch_applied() {
+  local target="$1" patch="$2" subj
+  subj="$(git mailinfo /dev/null /dev/null < "$patch" | sed -n 's/^Subject: //p' | head -n 1)"
+  if [ -n "$subj" ] && git -C "$target" log -n 100 --format=%s | grep -Fx -- "$subj" >/dev/null; then
+    return 0
+  fi
+  if git -C "$target" apply --reverse --check "$patch" >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
 for entry in "${MAP[@]}"; do
   slug="${entry%%:*}"
   rel="${entry##*:}"
   target="$SRC_DIR/$rel"
-  [ -d "$target/.git" ] || { echo "ERROR: missing git repo $target" >&2; exit 1; }
+  [ -e "$target/.git" ] || { echo "ERROR: missing git repo $target" >&2; exit 1; }
+  rebase_apply="$(git -C "$target" rev-parse --path-format=absolute --git-path rebase-apply)"
+  if [ -d "$rebase_apply" ]; then
+    echo "ERROR: $target has an unfinished git am session ($rebase_apply); run 'git -C "$target" am --abort' first" >&2
+    exit 1
+  fi
+
+  if [ "$CHECK_ONLY" -eq 1 ]; then
+    git_index="$(git -C "$target" rev-parse --path-format=absolute --git-path index)"
+    TMP_INDEX="$(mktemp)"
+    cp "$git_index" "$TMP_INDEX"
+  fi
+
   for p in "$SCRIPT_DIR/patches/$slug"/*.patch; do
     [ -f "$p" ] || continue
     echo "==> [$rel] $(basename "$p")"
+    if is_patch_applied "$target" "$p"; then
+      echo "    already applied, skipping"
+      continue
+    fi
     if [ "$CHECK_ONLY" -eq 1 ]; then
-      git -C "$target" apply --check "$p"
+      GIT_INDEX_FILE="$TMP_INDEX" git -C "$target" apply --cached "$p"
     else
-      subj="$(git mailinfo /dev/null /dev/null < "$p" | sed -n 's/^Subject: //p' | head -n 1)"
-      if { [ -n "$subj" ] && git -C "$target" log -n 20 --format=%s | grep -Fx -- "$subj" >/dev/null; } || \
-         git -C "$target" apply --reverse --check "$p" >/dev/null 2>&1; then
-        echo "    already applied, skipping"
-      else
-        git -C "$target" am --3way "$p"
-      fi
+      git -C "$target" am --3way "$p"
     fi
   done
+
+  if [ "$CHECK_ONLY" -eq 1 ]; then
+    rm -f "$TMP_INDEX"
+    TMP_INDEX=""
+  fi
 done
 echo "All 13 upstream repos (18 patches) processed cleanly."
