@@ -1,8 +1,8 @@
-From cc8ed5f6dbfdef010bbc09f3889977d69b5e6dff Mon Sep 17 00:00:00 2001
+From 3615de7f6f31d239fcbed923182610e72dc6ee35 Mon Sep 17 00:00:00 2001
 From: autumn <autumn@local>
 Date: Thu, 17 Dec 2026 01:43:06 +0800
-Subject: [PATCH] p8-build80: add debug.sf.force_client_composition to force
- GPU composition
+Subject: [PATCH 2/4] p8-build80: add debug.sf.force_client_composition to
+ force GPU composition
 
 The legacy SDM450 HWC2 DEVICE composition corrupts the screen in horizontal thirds when the notification shade is drawn over apps such as Sonify. Add a debug.sf.force_client_composition property (default false) that sets mDebugDisableHWC so system.prop can force the stable GPU composition path.
 

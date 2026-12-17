@@ -1,8 +1,8 @@
-From bba0399f49c7deef57c5b5d672be0db05a10bc1a Mon Sep 17 00:00:00 2001
+From f03cacc39c22c0a81edbc8e298c38cc21dcaf671 Mon Sep 17 00:00:00 2001
 From: autumn <autumn@local>
 Date: Thu, 17 Dec 2026 18:06:51 +0800
-Subject: [PATCH] p8-build83: allow idle drop after touch timeout during video
- playback
+Subject: [PATCH 4/4] p8-build83: allow idle drop after touch timeout during
+ video playback
 
 Bilibili and similar video apps keep posting buffers at every vsync, so each frame resets the platform idle timer and the panel stays at 90 Hz even when the user has not touched the screen for a long time.
 
@@ -34,7 +34,7 @@ index 97f1f8ff31..af87c13c5b 100644
          const auto ranking = rankFrameRates(activeMode.getGroup(), RefreshRateOrder::Ascending);
          SFTRACE_FORMAT_INSTANT("%s (Idle)", to_string(ranking.front().frameRateMode.fps).c_str());
 diff --git a/services/surfaceflinger/Scheduler/Scheduler.cpp b/services/surfaceflinger/Scheduler/Scheduler.cpp
-index 8b3b4da41d..ed041b3fac 100644
+index 8fe809e00c..5d7dc04a01 100644
 --- a/services/surfaceflinger/Scheduler/Scheduler.cpp
 +++ b/services/surfaceflinger/Scheduler/Scheduler.cpp
 @@ -124,6 +124,8 @@ void Scheduler::startTimers() {
@@ -46,7 +46,7 @@ index 8b3b4da41d..ed041b3fac 100644
  }
  
  void Scheduler::setPacesetterDisplay(PhysicalDisplayId pacesetterId) {
-@@ -1299,9 +1301,14 @@ GlobalSignals Scheduler::makeGlobalSignals() const {
+@@ -1301,9 +1303,14 @@ GlobalSignals Scheduler::makeGlobalSignals() const {
      const bool powerOnImminent = mDisplayPowerTimer &&
              (mPolicy.displayPowerMode != hal::PowerMode::ON ||
               mPolicy.displayPowerTimer == TimerState::Reset);
