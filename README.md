@@ -2,7 +2,7 @@
 
 联想 P8（`TB-8703F` APQ8053 Wi-Fi 版 / `TB-8703N` MSM8953 LTE 版，3 GB RAM / 16 GB eMMC，锁 Bootloader）的 **LineageOS 22.2（Android 15）** 完整可复现源码清单、上游补丁与构建/刷机/TWRP 补签脚本。
 
-基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build83）：
+基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build84）：
 - **Android 15 后台冻结与内存压缩（build81/82）**：内核回移 cgroup v2 freezer 与 `BINDER_FREEZE`、`MADV_COLD`/`MADV_PAGEOUT` + `process_madvise`（`PTRACE_MODE_READ_FSCREDS` + `CAP_SYS_NICE` 权限语义）；设备树启用 Cached Apps Freezer、CachedAppOptimizer 压缩与 `per_app_memcg`，ZRAM 提升至 2048 MB 并调优 LMKD PSI 阈值与 ART 堆参数
 - **蓝牙音频 HAL 修复（build81）**：HIDL audio service 不再初始化 `/dev/vndbinder`（Android 15 共享 `ProcessState` 单例会劫持 `libbinder_ndk`），恢复 AIDL Bluetooth Audio Provider 注册与 A2DP（LDAC 96 kHz/32-bit 实测）
 - **原厂 Dolby DAP + P8Dolby 与音频/显示修复（build78/80）**：恢复原厂 P8 DAX3 20 段调音与 `-6 dB` 扬声器上限，内置常驻 `P8Dolby` 并挂入设置声音入口；耳机/扬声器共用 HPH 功放时保持耳机输出并加入 1.2 秒插孔断开去抖；`debug.sf.force_client_composition` 修复下拉通知栏分块闪烁
@@ -10,7 +10,7 @@
 - **8703F / 8703N 双机型统一兼容**：完整保留双设备树与 8703N 电话/短信/LTE/IMS/CNE/DPM/IPA 组件，通过 `move_files.sh`、`init_msm8953` 与 `init.p8.rc` 按 `ro.boot.baseband=apq/msm` 自动区分（8703F 保持零 `ALLOW_DATA` 重试）
 - **内核内置 KernelSU-Next 4.9.337 Root**：内置 `KernelSU-Next v3.4.2-legacy`（UAPI 5，Manual Hook，修复 Linux 4.9 `avc_ss_reset` `seqno=0` 缓存失效隐患，`SELinux Enforcing` 0 AVC 拒绝），预置官方 Manager v3.4.2 用户应用
 - **内置 Android 15 原生网络定位与 GPS 修复**：新增开源系统特权服务 `P8NetworkLocation`（`gs-loc-cn.apple.com` 多 Wi-Fi BSSID 加权室内定位 ~21 m + `BigDataCloud` 中文逆地理编码与 IP 兜底，零 GMS / 零 API Key），并修复 P8 2016 基带 `GPS_LOCK=0`、`XTRA2`（`xtra2.bin` + `XTRA_VERSION_CHECK=2`）、`ntp.aliyun.com` 与 `supl.qxwz.com`
-- **真 60 Hz ↔ 90 Hz 动态双刷新率切换**：内核 MDSS VFP DFPS + splash 阶段冷锁 DSI PLL + HWC 2.1 双物理模式 + 3 秒静止降 60 Hz / 3 秒触控升 90 Hz / 2 秒物理降频防抖（消除抖音短视频 60↔90 频闪）+ 设置「流畅画面」开关；build83 起忽略第三方应用悬浮窗（`TYPE_APPLICATION_OVERLAY`）重绘对空闲计时器的重置，Scene 悬浮窗常驻时静止仍可降 60 Hz；无触控 3 秒后即使视频类应用持续按 vsync 重绘（如 Bilibili 播放）也会进入空闲降 60 Hz（显式帧率投票优先）
+- **真 60 Hz ↔ 90 Hz 动态双刷新率切换**：内核 MDSS VFP DFPS + splash 阶段冷锁 DSI PLL + HWC 2.1 双物理模式 + 3 秒静止降 60 Hz / 3 秒触控升 90 Hz / 2 秒物理降频防抖（消除抖音短视频 60↔90 频闪）+ 设置「流畅画面」开关；build83 起忽略第三方应用悬浮窗（`TYPE_APPLICATION_OVERLAY`）重绘对空闲计时器的重置，Scene 悬浮窗常驻时静止仍可降 60 Hz；无触控 3 秒后即使视频类应用持续按 vsync 重绘（如 Bilibili 播放）也会进入空闲降 60 Hz（显式帧率投票优先）；build84 在 设置→显示 新增「动态刷新率」开关（开启：自动 60↔90 Hz；关闭：锁定 90 Hz；关闭「流畅画面」时固定 60 Hz 且开关置灰不可用）
 - **完整 USB HAL 1.3-basic（Micro-USB）**：使用 `android.hardware.usb@1.3-service.basic` 与修正的 RNDIS PID，Android 15「USB 偏好设置」MTP / RNDIS / MIDI / PTP 全部可切换
 - **完整 AIDL Power & Thermal HAL**：`power-libperfmgr` + `thermal-legacy-um`（MSM8953/APQ8053 传感器表 + `case-therm-adc` PM8953 VADC 热敏修复 + 15 段 `thermal-engine.conf`）
 - **配套修复版 `Sign Boot` TWRP 工具链**：提供 `scripts/fix_boot_sign.sh`、`scripts/p8-build-twrp-signboot.sh` 与修复零填充 `sig_off` 缺陷的 `scripts/p8-boot-artifacts.sh`
@@ -27,7 +27,7 @@
 | `vendor/lenovo/TB8703N` | [android_vendor_lenovo_TB8703N](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_TB8703N) |
 | `vendor/lenovo/msm8953-common` | [android_vendor_lenovo_msm8953-common](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_msm8953-common) |
 
-另有 20 个极简上游补丁（覆盖 13 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`system/libhidl`、`vendor/lineage`）。
+另有 21 个极简上游补丁（覆盖 13 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`system/libhidl`、`vendor/lineage`）。
 
 ---
 
@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/autumnshiu009-ship-it/local_manifes
 repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 ```
 
-### 2. 应用 20 个上游补丁
+### 2. 应用 21 个上游补丁
 ```bash
 git clone https://github.com/autumnshiu009-ship-it/local_manifests_lenovo_tb8703f.git /tmp/p8-manifest
 /tmp/p8-manifest/apply-patches.sh "$PWD"

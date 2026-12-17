@@ -1,0 +1,281 @@
+From 3177160aae76ef319ed84288832bc306eb61f97d Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Thu, 17 Dec 2026 23:59:15 +0800
+Subject: [PATCH] p8-build84: add dynamic refresh rate switch to Display
+ settings
+
+Add a Dynamic refresh rate switch under Display settings backed by
+Settings.System.PEAK_REFRESH_RATE and MIN_REFRESH_RATE. The switch is
+only enabled while high refresh rate (Smooth display) is active and is
+shown greyed out when the display is limited to 60 Hz.
+
+When enabled, the display automatically switches between 60 Hz and
+90 Hz; disabling it locks the display at 90 Hz.
+
+Change-Id: I26c6d2aca27101c8ce546f7e4311aae30febd06b
+---
+ res/values-zh-rCN/strings.xml                 |   3 +
+ res/values/strings.xml                        |   6 +
+ res/xml/display_settings.xml                  |   6 +
+ .../PeakRefreshRatePreferenceController.java  | 136 +++++++++++++++++-
+ 4 files changed, 144 insertions(+), 7 deletions(-)
+
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index c1420ba9ac7..3fc3ba95c79 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -1266,6 +1266,9 @@
+     <string name="disable_game_default_frame_rate_summary" msgid="4436762704707434225">"停用游戏的帧速率上限 (<xliff:g id="FRAME_RATE">%1$d</xliff:g> Hz)。"</string>
+     <string name="peak_refresh_rate_title" msgid="2056355754210341011">"流畅画面"</string>
+     <string name="peak_refresh_rate_summary" msgid="3212309985294885790">"自动将某些内容的刷新频率调高到 <xliff:g id="ID_1">%1$d</xliff:g> Hz。使用这一设置会增加耗电量。"</string>
++    <string name="dynamic_refresh_rate_title">"动态刷新率"</string>
++    <string name="dynamic_refresh_rate_summary_on">"根据屏幕内容和触摸自动在 60 Hz 与 <xliff:g id="ID_1">%1$d</xliff:g> Hz 之间切换。"</string>
++    <string name="dynamic_refresh_rate_summary_off">"已关闭动态刷新率，屏幕保持在 <xliff:g id="ID_1">%1$d</xliff:g> Hz。"</string>
+     <string name="force_high_refresh_rate_toggle" msgid="3325789621928312050">"强制使用峰值刷新频率"</string>
+     <string name="force_high_refresh_rate_desc" msgid="7794566420873814875">"使用最高刷新频率可提升按触操作响应和动画质量，但会增加耗电量。"</string>
+     <string name="adaptive_sleep_title" msgid="2987961991423539233">"屏幕感知"</string>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index d0e09fc6930..efa24cabdb1 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -2924,6 +2924,12 @@
+     <string name="peak_refresh_rate_title">Smooth display</string>
+     <!-- Display settings screen, peak refresh rate settings summary [CHAR LIMIT=NONE] -->
+     <string name="peak_refresh_rate_summary">Automatically raises the refresh rate up to <xliff:g name="refresh_rate" example="120">%1$d</xliff:g> Hz for some content. Increases battery usage.</string>
++    <!-- Display settings screen, dynamic refresh rate settings title [CHAR LIMIT=30] -->
++    <string name="dynamic_refresh_rate_title">Dynamic refresh rate</string>
++    <!-- Display settings screen, dynamic refresh rate settings summary when enabled [CHAR LIMIT=NONE] -->
++    <string name="dynamic_refresh_rate_summary_on">Automatically switches between 60 Hz and <xliff:g name="refresh_rate" example="90">%1$d</xliff:g> Hz based on content and touch.</string>
++    <!-- Display settings screen, dynamic refresh rate settings summary when disabled [CHAR LIMIT=NONE] -->
++    <string name="dynamic_refresh_rate_summary_off">Dynamic refresh rate is off. The display stays at <xliff:g name="refresh_rate" example="60">%1$d</xliff:g> Hz.</string>
+     <!-- Display developer settings: Force to the highest refresh rate [CHAR LIMIT=NONE] -->
+     <string name="force_high_refresh_rate_toggle">Force peak refresh rate</string>
+     <!-- Display developer settings: Force to the highest refresh rate description [CHAR LIMIT=NONE]-->
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index 3cda6ea138f..618c9f23bc0 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -188,6 +188,12 @@
+             android:summary="@string/peak_refresh_rate_summary"
+             settings:controller="com.android.settings.display.PeakRefreshRatePreferenceController"/>
+ 
++        <SwitchPreferenceCompat
++            android:key="dynamic_refresh_rate"
++            android:title="@string/dynamic_refresh_rate_title"
++            android:summary="@string/dynamic_refresh_rate_summary_on"
++            settings:controller="com.android.settings.display.PeakRefreshRatePreferenceController"/>
++
+         <SwitchPreferenceCompat
+             android:key="show_operator_name"
+             android:title="@string/show_operator_name_title"
+diff --git a/src/com/android/settings/display/PeakRefreshRatePreferenceController.java b/src/com/android/settings/display/PeakRefreshRatePreferenceController.java
+index 740a726a5f8..b5fded7aa32 100644
+--- a/src/com/android/settings/display/PeakRefreshRatePreferenceController.java
++++ b/src/com/android/settings/display/PeakRefreshRatePreferenceController.java
+@@ -20,8 +20,8 @@ import static com.android.internal.display.RefreshRateSettingsUtils.DEFAULT_REFR
+ import static com.android.internal.display.RefreshRateSettingsUtils.findHighestRefreshRateAmongAllDisplays;
+ import static com.android.internal.display.RefreshRateSettingsUtils.findHighestRefreshRateForDefaultDisplay;
+ 
++import android.content.ContentResolver;
+ import android.content.Context;
+-import android.hardware.display.DisplayManager;
+ import android.os.Handler;
+ import android.provider.DeviceConfig;
+ import android.provider.Settings;
+@@ -30,6 +30,7 @@ import android.util.Log;
+ import androidx.annotation.VisibleForTesting;
+ import androidx.preference.Preference;
+ import androidx.preference.PreferenceScreen;
++import androidx.preference.TwoStatePreference;
+ 
+ import com.android.server.display.feature.flags.Flags;
+ import com.android.settings.R;
+@@ -45,14 +46,17 @@ public class PeakRefreshRatePreferenceController extends TogglePreferenceControl
+         implements LifecycleObserver, OnStart, OnStop {
+ 
+     @VisibleForTesting float mPeakRefreshRate;
++    private final float mMaxRefreshRate;
+ 
+     private static final String TAG = "RefreshRatePrefCtr";
++    private static final String KEY_DYNAMIC_REFRESH_RATE = "dynamic_refresh_rate";
+     private static final float INVALIDATE_REFRESH_RATE = -1f;
+ 
+     private final Handler mHandler;
+     private final IDeviceConfigChange mOnDeviceConfigChange;
+     private DeviceConfigDisplaySettings mDeviceConfigDisplaySettings;
+     private Preference mPreference;
++    private PreferenceScreen mPreferenceScreen;
+ 
+     private interface IDeviceConfigChange {
+         void onDefaultRefreshRateChanged();
+@@ -71,6 +75,7 @@ public class PeakRefreshRatePreferenceController extends TogglePreferenceControl
+         mPeakRefreshRate = Math.round(Flags.backUpSmoothDisplayAndForcePeakRefreshRate()
+                 ? findHighestRefreshRateAmongAllDisplays(context)
+                 : findHighestRefreshRateForDefaultDisplay(context));
++        mMaxRefreshRate = Math.round(findHighestRefreshRateForDefaultDisplay(context));
+         Log.d(
+                 TAG,
+                 "DEFAULT_REFRESH_RATE : "
+@@ -83,15 +88,41 @@ public class PeakRefreshRatePreferenceController extends TogglePreferenceControl
+     public void displayPreference(PreferenceScreen screen) {
+         super.displayPreference(screen);
+ 
+-        int defaultPeakRefreshRate = Math.round(mPeakRefreshRate);
+-
++        mPreferenceScreen = screen;
+         mPreference = screen.findPreference(getPreferenceKey());
++        if (mPreference == null) {
++            return;
++        }
++        if (isDynamicRefreshRate()) {
++            mPreference.setEnabled(isHighRefreshRateAllowed());
++            refreshSummary(mPreference);
++            return;
++        }
++
++        int defaultPeakRefreshRate = Math.round(mPeakRefreshRate);
+         mPreference.setSummary(mContext.getString(
+                 R.string.peak_refresh_rate_summary, defaultPeakRefreshRate));
+     }
+ 
++    @Override
++    public void updateState(Preference preference) {
++        mPreference = preference;
++        super.updateState(preference);
++        if (isDynamicRefreshRate()) {
++            preference.setEnabled(isHighRefreshRateAllowed());
++            refreshSummary(preference);
++        }
++    }
++
+     @Override
+     public int getAvailabilityStatus() {
++        if (isDynamicRefreshRate()) {
++            if (!mContext.getResources().getBoolean(R.bool.config_show_smooth_display)
++                    || mMaxRefreshRate <= DEFAULT_REFRESH_RATE) {
++                return UNSUPPORTED_ON_DEVICE;
++            }
++            return isHighRefreshRateAllowed() ? AVAILABLE : DISABLED_DEPENDENT_SETTING;
++        }
+         if (mContext.getResources().getBoolean(R.bool.config_show_smooth_display)) {
+             return mPeakRefreshRate > DEFAULT_REFRESH_RATE ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
+         } else {
+@@ -101,6 +132,9 @@ public class PeakRefreshRatePreferenceController extends TogglePreferenceControl
+ 
+     @Override
+     public boolean isChecked() {
++        if (isDynamicRefreshRate()) {
++            return isDynamicRefreshRateActive();
++        }
+         final float peakRefreshRate =
+                 Settings.System.getFloat(
+                         mContext.getContentResolver(),
+@@ -112,13 +146,101 @@ public class PeakRefreshRatePreferenceController extends TogglePreferenceControl
+ 
+     @Override
+     public boolean setChecked(boolean isChecked) {
++        final ContentResolver cr = mContext.getContentResolver();
+         final float valueIfChecked = Flags.backUpSmoothDisplayAndForcePeakRefreshRate()
+                 ? Float.POSITIVE_INFINITY : mPeakRefreshRate;
+-        final float peakRefreshRate = isChecked ? valueIfChecked : DEFAULT_REFRESH_RATE;
+-        Log.d(TAG, "setChecked to : " + peakRefreshRate);
++        final float peakRefreshRate;
++        final float minRefreshRate;
++        if (isDynamicRefreshRate()) {
++            if (!isHighRefreshRateAllowed()) {
++                return false;
++            }
++            peakRefreshRate = valueIfChecked;
++            minRefreshRate = isChecked ? 0f : mMaxRefreshRate;
++            Log.d(TAG, "setChecked dynamic to " + isChecked + ", peak=" + peakRefreshRate
++                    + ", min=" + minRefreshRate);
++        } else {
++            peakRefreshRate = isChecked ? valueIfChecked : DEFAULT_REFRESH_RATE;
++            minRefreshRate = 0f;
++            Log.d(TAG, "setChecked to : " + peakRefreshRate);
++        }
++
++        final boolean peakResult = Settings.System.putFloat(
++                cr, Settings.System.PEAK_REFRESH_RATE, peakRefreshRate);
++        final boolean minResult = Settings.System.putFloat(
++                cr, Settings.System.MIN_REFRESH_RATE, minRefreshRate);
++        final boolean result = peakResult && minResult;
++        if (result) {
++            if (isDynamicRefreshRate() && mPreference != null) {
++                refreshSummary(mPreference);
++            }
++            syncSiblingPreference();
++        }
++        return result;
++    }
++
++    @Override
++    public CharSequence getSummary() {
++        if (!isDynamicRefreshRate()) {
++            return super.getSummary();
++        }
++        return getDynamicSummary(isDynamicRefreshRateActive());
++    }
+ 
+-        return Settings.System.putFloat(
+-                mContext.getContentResolver(), Settings.System.PEAK_REFRESH_RATE, peakRefreshRate);
++    private boolean isDynamicRefreshRate() {
++        return KEY_DYNAMIC_REFRESH_RATE.equals(getPreferenceKey());
++    }
++
++    private boolean isHighRefreshRateAllowed() {
++        final float peakRefreshRate = Settings.System.getFloat(
++                mContext.getContentResolver(),
++                Settings.System.PEAK_REFRESH_RATE,
++                getDefaultPeakRefreshRate());
++        return Float.isInfinite(peakRefreshRate)
++                || peakRefreshRate > DEFAULT_REFRESH_RATE + 0.5f;
++    }
++
++    private boolean isDynamicRefreshRateActive() {
++        if (!isHighRefreshRateAllowed()) {
++            return false;
++        }
++        final float minRefreshRate = Settings.System.getFloat(
++                mContext.getContentResolver(), Settings.System.MIN_REFRESH_RATE, 0f);
++        return minRefreshRate < mMaxRefreshRate - 0.5f;
++    }
++
++    private CharSequence getDynamicSummary(boolean enabled) {
++        if (enabled) {
++            return mContext.getString(
++                    R.string.dynamic_refresh_rate_summary_on, Math.round(mMaxRefreshRate));
++        }
++        final float rate = isHighRefreshRateAllowed()
++                ? mMaxRefreshRate : DEFAULT_REFRESH_RATE;
++        return mContext.getString(
++                R.string.dynamic_refresh_rate_summary_off, Math.round(rate));
++    }
++
++    private void syncSiblingPreference() {
++        if (mPreferenceScreen == null) {
++            return;
++        }
++        final String siblingKey = isDynamicRefreshRate()
++                ? "peak_refresh_rate" : KEY_DYNAMIC_REFRESH_RATE;
++        final Preference sibling = mPreferenceScreen.findPreference(siblingKey);
++        if (sibling == null) {
++            return;
++        }
++        final boolean isDynamicSibling = KEY_DYNAMIC_REFRESH_RATE.equals(siblingKey);
++        final boolean highRefreshAllowed = isHighRefreshRateAllowed();
++        final boolean checked = isDynamicSibling
++                ? isDynamicRefreshRateActive() : highRefreshAllowed;
++        if (sibling instanceof TwoStatePreference) {
++            ((TwoStatePreference) sibling).setChecked(checked);
++        }
++        if (isDynamicSibling) {
++            sibling.setEnabled(highRefreshAllowed);
++            sibling.setSummary(getDynamicSummary(checked));
++        }
+     }
+ 
+     @Override
+-- 
+2.53.0
+
