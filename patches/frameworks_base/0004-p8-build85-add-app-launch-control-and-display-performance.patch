@@ -1,0 +1,1157 @@
+From 0dd7f163e39dac17f4bd829ce850a43ab63e019c Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Fri, 18 Dec 2026 03:55:16 +0800
+Subject: [PATCH] p8-build85: add app launch control and display performance
+ policy
+
+Task 1: add P8AppControlPolicy with Settings.Secure default-deny
+allowlists for app autostart and chain-start, and gate cold starts in
+BroadcastQueueModernImpl, ActiveServices, and ContentProviderHelper.
+Only third-party apps are restricted; system apps, core services, input
+methods, same-UID callers, and already-running targets stay allowed.
+Background running continues to use native AppOps.
+
+Task 2: add P8DisplayPolicy for dynamic 90 Hz gating and per-app render
+resolution scaling. 90 Hz is allowed by default only for the current
+home, SystemUI, and Settings, plus p8_high_refresh_allowlist, and is
+capped to 60 Hz while the IME is visible, during the 1200 ms cold-start
+window, or when thermal status is MODERATE or worse. Managed apps
+default to 80% render resolution with 70%/100% overrides stored in
+p8_render_scale_overrides; hard-exempt core packages stay at 100%.
+CompatModePackages uses DOWNSCALED semantics (1f / 0.8f, 1f / 0.7f).
+
+Change-Id: Icd760863f0b0cbfd10b5891ac73be408b0aa2491
+---
+ .../com/android/server/am/ActiveServices.java |  30 +-
+ .../server/am/ActivityManagerService.java     |   4 +
+ .../server/am/BroadcastQueueModernImpl.java   |  16 +
+ .../server/am/ContentProviderHelper.java      |  12 +
+ .../android/server/am/P8AppControlPolicy.java | 231 ++++++++
+ .../android/server/wm/CompatModePackages.java |  18 +
+ .../com/android/server/wm/DisplayContent.java |  10 +-
+ .../android/server/wm/P8DisplayPolicy.java    | 531 ++++++++++++++++++
+ .../android/server/wm/RefreshRatePolicy.java  |  78 ++-
+ .../server/wm/WindowManagerService.java       |   6 +
+ 10 files changed, 907 insertions(+), 29 deletions(-)
+ create mode 100644 services/core/java/com/android/server/am/P8AppControlPolicy.java
+ create mode 100644 services/core/java/com/android/server/wm/P8DisplayPolicy.java
+
+diff --git a/services/core/java/com/android/server/am/ActiveServices.java b/services/core/java/com/android/server/am/ActiveServices.java
+index 60516c39ffa7..59a3cb30105f 100644
+--- a/services/core/java/com/android/server/am/ActiveServices.java
++++ b/services/core/java/com/android/server/am/ActiveServices.java
+@@ -946,8 +946,9 @@ public final class ActiveServices {
+                 + " type=" + resolvedType + " args=" + service.getExtras());
+ 
+         final boolean callerFg;
++        final ProcessRecord callerApp;
+         if (caller != null) {
+-            final ProcessRecord callerApp = mAm.getRecordForAppLOSP(caller);
++            callerApp = mAm.getRecordForAppLOSP(caller);
+             if (callerApp == null) {
+                 throw new SecurityException(
+                         "Unable to find app for caller " + caller
+@@ -956,6 +957,7 @@ public final class ActiveServices {
+             }
+             callerFg = callerApp.mState.getSetSchedGroup() != ProcessList.SCHED_GROUP_BACKGROUND;
+         } else {
++            callerApp = null;
+             callerFg = true;
+         }
+ 
+@@ -974,6 +976,20 @@ public final class ActiveServices {
+ 
+         traceInstant("startService(): ", r);
+ 
++        final ProcessRecord serviceProc = mAm.getProcessRecordLocked(
++                r.processName, r.appInfo.uid);
++        final boolean serviceRunning = serviceProc != null
++                && serviceProc.getOnewayThread() != null && !serviceProc.isKilled();
++        final P8AppControlPolicy policy = mAm.mP8AppControlPolicy;
++        if (policy != null && !serviceRunning && callingUid != r.appInfo.uid
++                && !UserHandle.isSameApp(callingUid, r.appInfo.uid)
++                && !policy.isChainStartAllowed(callingUid,
++                        callerApp != null ? callerApp.info : null, r.appInfo)) {
++            Slog.i(P8AppControlPolicy.TAG, "block chainstart service "
++                    + r.shortInstanceName + " from uid " + callingUid);
++            return null;
++        }
++
+         // Note, when startService() or startForegroundService() is called on an already
+         // running SHORT_SERVICE FGS, the call will succeed (i.e. we won't throw
+         // ForegroundServiceStartNotAllowedException), even when the service is already timed
+@@ -4174,6 +4190,18 @@ public final class ActiveServices {
+             return -1;
+         }
+         ServiceRecord s = res.record;
++        final ProcessRecord serviceProc = mAm.getProcessRecordLocked(
++                s.processName, s.appInfo.uid);
++        final boolean serviceRunning = serviceProc != null
++                && serviceProc.getOnewayThread() != null && !serviceProc.isKilled();
++        final P8AppControlPolicy policy = mAm.mP8AppControlPolicy;
++        if (policy != null && !serviceRunning && callingUid != s.appInfo.uid
++                && !UserHandle.isSameApp(callingUid, s.appInfo.uid)
++                && !policy.isChainStartAllowed(callingUid, callerApp.info, s.appInfo)) {
++            Slog.i(P8AppControlPolicy.TAG, "block chainstart service bind "
++                    + s.shortInstanceName + " from uid " + callingUid);
++            return 0;
++        }
+         final AppBindRecord b = s.retrieveAppBindingLocked(service, callerApp, attributedApp);
+         final ProcessServiceRecord clientPsr = b.client.mServices;
+         if (clientPsr.numberOfConnections() >= mAm.mConstants.mMaxServiceConnectionsPerProcess) {
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+index bf597b0ff3d8..a749bcc77eb1 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -1488,6 +1488,8 @@ public class ActivityManagerService extends IActivityManager.Stub
+ 
+     final AppRestrictionController mAppRestrictionController;
+ 
++    volatile P8AppControlPolicy mP8AppControlPolicy;
++
+     /**
+      * The collection of the MediaProjection tokens per UID, for the apps that are allowed to
+      * start FGS with the type "mediaProjection"; this permission is granted via the request over
+@@ -8995,6 +8997,8 @@ public class ActivityManagerService extends IActivityManager.Stub
+             mAppOpsService.systemReady();
+             mProcessList.onSystemReady();
+             mAppRestrictionController.onSystemReady();
++            mP8AppControlPolicy = new P8AppControlPolicy(mContext);
++            mP8AppControlPolicy.systemReady();
+             mSystemReady = true;
+             t.traceEnd();
+         }
+diff --git a/services/core/java/com/android/server/am/BroadcastQueueModernImpl.java b/services/core/java/com/android/server/am/BroadcastQueueModernImpl.java
+index 9e4666cca140..354d6042b4eb 100644
+--- a/services/core/java/com/android/server/am/BroadcastQueueModernImpl.java
++++ b/services/core/java/com/android/server/am/BroadcastQueueModernImpl.java
+@@ -1005,6 +1005,22 @@ class BroadcastQueueModernImpl extends BroadcastQueue {
+         final ApplicationInfo info = ((ResolveInfo) receiver).activityInfo.applicationInfo;
+         final ComponentName component = ((ResolveInfo) receiver).activityInfo.getComponentName();
+ 
++        final ProcessRecord targetProc =
++                mService.getProcessRecordLocked(queue.processName, queue.uid);
++        final boolean targetRunning = targetProc != null && targetProc.getOnewayThread() != null
++                && !targetProc.isKilled();
++        final P8AppControlPolicy policy = mService.mP8AppControlPolicy;
++        if (policy != null && !targetRunning
++                && !UserHandle.isSameApp(r.callingUid, queue.uid)
++                && !policy.isAutoStartAllowed(info)) {
++            Slog.i(P8AppControlPolicy.TAG, "block autostart broadcast "
++                    + info.packageName + " from uid " + r.callingUid);
++            mRunningColdStart = null;
++            finishReceiverActiveLocked(queue, BroadcastRecord.DELIVERY_SKIPPED,
++                    "P8AppControl autostart denied");
++            return true;
++        }
++
+         queue.setActiveWasStopped(info.isStopped());
+         queue.setActiveFirstLaunch(info.isNotLaunched());
+ 
+diff --git a/services/core/java/com/android/server/am/ContentProviderHelper.java b/services/core/java/com/android/server/am/ContentProviderHelper.java
+index 6e09a84e0f8c..6a4921dbaadc 100644
+--- a/services/core/java/com/android/server/am/ContentProviderHelper.java
++++ b/services/core/java/com/android/server/am/ContentProviderHelper.java
+@@ -554,6 +554,18 @@ public class ContentProviderHelper {
+                                     callingProcessState, proc.mState.getCurProcState(),
+                                     false, 0L);
+                         } else {
++                            // The target process is not running: this would be a cold start.
++                            final P8AppControlPolicy policy = mService.mP8AppControlPolicy;
++                            if (policy != null && callingUid != cpi.applicationInfo.uid
++                                    && !UserHandle.isSameApp(
++                                            callingUid, cpi.applicationInfo.uid)
++                                    && !policy.isChainStartAllowed(callingUid,
++                                            r != null ? r.info : null, cpi.applicationInfo)) {
++                                Slog.i(P8AppControlPolicy.TAG,
++                                        "block chainstart provider " + cpi.packageName
++                                                + " for " + name + " from uid " + callingUid);
++                                return null;
++                            }
+                             final boolean stopped = cpr.appInfo.isStopped();
+                             final int packageState = stopped
+                                     ? PROVIDER_ACQUISITION_EVENT_REPORTED__PACKAGE_STOPPED_STATE__PACKAGE_STATE_STOPPED
+diff --git a/services/core/java/com/android/server/am/P8AppControlPolicy.java b/services/core/java/com/android/server/am/P8AppControlPolicy.java
+new file mode 100644
+index 000000000000..11df2accc992
+--- /dev/null
++++ b/services/core/java/com/android/server/am/P8AppControlPolicy.java
+@@ -0,0 +1,231 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.am;
++
++import android.app.AppGlobals;
++import android.content.ContentResolver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.IPackageManager;
++import android.content.pm.ParceledListSlice;
++import android.content.pm.ResolveInfo;
++import android.database.ContentObserver;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.Process;
++import android.os.RemoteException;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.util.ArraySet;
++import android.util.Slog;
++import android.view.inputmethod.InputMethod;
++
++import com.android.internal.content.PackageMonitor;
++import com.android.internal.os.BackgroundThread;
++
++import java.util.List;
++
++/**
++ * Lenovo P8 app launch control policy.
++ *
++ * Autostart and chain-start use default-deny allowlists stored in Settings.Secure. The
++ * allowlists are parsed into immutable {@link ArraySet} snapshots on change, so the hot-path
++ * checks performed under the ActivityManager lock are lock-free O(1) lookups. Background
++ * running permission is handled by the native AppOpsManager ops instead.
++ */
++final class P8AppControlPolicy {
++    static final String TAG = "P8AppControl";
++    static final String KEY_AUTOSTART_ALLOWLIST = "p8_autostart_allowlist";
++    static final String KEY_CHAINSTART_ALLOWLIST = "p8_chainstart_allowlist";
++
++    private final Context mContext;
++
++    // Snapshots are replaced as a whole and never mutated after publication.
++    private volatile ArraySet<String> mAutoStartAllowlist = new ArraySet<>();
++    private volatile ArraySet<String> mChainStartAllowlist = new ArraySet<>();
++    private volatile ArraySet<String> mInputMethodPackages = new ArraySet<>();
++
++    private ContentObserver mObserver;
++    private PackageMonitor mPackageMonitor;
++
++    P8AppControlPolicy(Context context) {
++        mContext = context;
++    }
++
++    void systemReady() {
++        final Handler handler = BackgroundThread.getHandler();
++        mObserver = new ContentObserver(handler) {
++            @Override
++            public void onChange(boolean selfChange) {
++                reloadAllowlists();
++            }
++
++            @Override
++            public void onChange(boolean selfChange, Uri uri) {
++                reloadAllowlists();
++            }
++        };
++        final ContentResolver resolver = mContext.getContentResolver();
++        resolver.registerContentObserver(
++                Settings.Secure.getUriFor(KEY_AUTOSTART_ALLOWLIST), false, mObserver);
++        resolver.registerContentObserver(
++                Settings.Secure.getUriFor(KEY_CHAINSTART_ALLOWLIST), false, mObserver);
++
++        mPackageMonitor = new PackageMonitor() {
++            @Override
++            public void onPackageAdded(String packageName, int uid) {
++                reloadInputMethodPackages();
++            }
++
++            @Override
++            public void onPackageRemoved(String packageName, int uid) {
++                reloadInputMethodPackages();
++            }
++
++            @Override
++            public void onPackageModified(String packageName) {
++                reloadInputMethodPackages();
++            }
++        };
++        mPackageMonitor.register(mContext, UserHandle.SYSTEM, handler);
++
++        reloadAllowlists();
++        reloadInputMethodPackages();
++    }
++
++    boolean isAutoStartAllowed(ApplicationInfo target) {
++        if (!isThirdPartyApp(target)) {
++            return true;
++        }
++        if (isInputMethod(target.packageName)) {
++            return true;
++        }
++        return mAutoStartAllowlist.contains(target.packageName);
++    }
++
++    boolean isChainStartAllowed(int callingUid, ApplicationInfo callerInfo,
++            ApplicationInfo targetInfo) {
++        if (!isThirdPartyApp(targetInfo)) {
++            return true;
++        }
++        if (isInputMethod(targetInfo.packageName)) {
++            return true;
++        }
++        if (callingUid == targetInfo.uid
++                || UserHandle.isSameApp(callingUid, targetInfo.uid)) {
++            return true;
++        }
++        if (callerInfo == null) {
++            callerInfo = resolveCallerInfo(callingUid);
++        }
++        if (callerInfo == null) {
++            // Unknown caller: only core/system UIDs get the benefit of the doubt.
++            return callingUid < Process.FIRST_APPLICATION_UID;
++        }
++        if (!isThirdPartyApp(callerInfo)) {
++            return true;
++        }
++        if (callerInfo.uid == targetInfo.uid) {
++            return true;
++        }
++        return mChainStartAllowlist.contains(targetInfo.packageName);
++    }
++
++    private void reloadAllowlists() {
++        final ContentResolver resolver = mContext.getContentResolver();
++        mAutoStartAllowlist = parseAllowlist(Settings.Secure.getStringForUser(
++                resolver, KEY_AUTOSTART_ALLOWLIST, UserHandle.USER_SYSTEM));
++        mChainStartAllowlist = parseAllowlist(Settings.Secure.getStringForUser(
++                resolver, KEY_CHAINSTART_ALLOWLIST, UserHandle.USER_SYSTEM));
++    }
++
++    private void reloadInputMethodPackages() {
++        final IPackageManager pm = AppGlobals.getPackageManager();
++        if (pm == null) {
++            return;
++        }
++        final ArraySet<String> packages = new ArraySet<>();
++        try {
++            final ParceledListSlice<ResolveInfo> slice = pm.queryIntentServices(
++                    new Intent(InputMethod.SERVICE_INTERFACE), null, 0, UserHandle.USER_SYSTEM);
++            final List<ResolveInfo> services = slice != null ? slice.getList() : null;
++            if (services != null) {
++                for (int i = 0; i < services.size(); i++) {
++                    final ResolveInfo ri = services.get(i);
++                    if (ri != null && ri.serviceInfo != null
++                            && ri.serviceInfo.packageName != null) {
++                        packages.add(ri.serviceInfo.packageName);
++                    }
++                }
++            }
++        } catch (RemoteException e) {
++            Slog.w(TAG, "Failed to query input methods", e);
++            return;
++        }
++        mInputMethodPackages = packages;
++    }
++
++    private static ApplicationInfo resolveCallerInfo(int callingUid) {
++        if (callingUid < Process.FIRST_APPLICATION_UID) {
++            return null;
++        }
++        final IPackageManager pm = AppGlobals.getPackageManager();
++        if (pm == null) {
++            return null;
++        }
++        try {
++            final String[] packages = pm.getPackagesForUid(callingUid);
++            if (packages == null || packages.length == 0) {
++                return null;
++            }
++            return pm.getApplicationInfo(packages[0], 0, UserHandle.getUserId(callingUid));
++        } catch (RemoteException e) {
++            return null;
++        }
++    }
++
++    private static boolean isThirdPartyApp(ApplicationInfo info) {
++        if (info == null) {
++            return false;
++        }
++        if (info.uid < Process.FIRST_APPLICATION_UID) {
++            return false;
++        }
++        return (info.flags & (ApplicationInfo.FLAG_SYSTEM
++                | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
++    }
++
++    private boolean isInputMethod(String packageName) {
++        return packageName != null && mInputMethodPackages.contains(packageName);
++    }
++
++    private static ArraySet<String> parseAllowlist(String value) {
++        final ArraySet<String> result = new ArraySet<>();
++        if (value == null || value.isEmpty()) {
++            return result;
++        }
++        final String[] entries = value.split(",");
++        for (int i = 0; i < entries.length; i++) {
++            final String pkg = entries[i].trim();
++            if (!pkg.isEmpty()) {
++                result.add(pkg);
++            }
++        }
++        return result;
++    }
++}
+diff --git a/services/core/java/com/android/server/wm/CompatModePackages.java b/services/core/java/com/android/server/wm/CompatModePackages.java
+index a63ae2e1b67e..597f44ae65dc 100644
+--- a/services/core/java/com/android/server/wm/CompatModePackages.java
++++ b/services/core/java/com/android/server/wm/CompatModePackages.java
+@@ -538,6 +538,24 @@ public final class CompatModePackages {
+             }
+         }
+ 
++        // P8 per-app render resolution scaling. This is a fallback only: an explicit
++        // CompatScaleProvider or CompatChange (DOWNSCALED / DOWNSCALED_INVERSE) takes
++        // precedence above. Match the DOWNSCALED semantics: the app assumes the display has
++        // `percent` of the real resolution, so the scale returned by getCompatScale is
++        // 1f / scalingFactor (80% -> 1.25f, 70% -> 1f / 0.7f).
++        final WindowManagerService wms = mService.mWindowManager;
++        final P8DisplayPolicy p8DisplayPolicy =
++                wms != null ? wms.mP8DisplayPolicy : null;
++        if (p8DisplayPolicy != null) {
++            final int percent = p8DisplayPolicy.getRenderScalePercent(packageName, uid);
++            if (percent == P8DisplayPolicy.RENDER_SCALE_80) {
++                return 1f / 0.8f;
++            }
++            if (percent == P8DisplayPolicy.RENDER_SCALE_70) {
++                return 1f / 0.7f;
++            }
++        }
++
+         return 1f;
+     }
+ 
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index c2141a7103be..70bd3b9744a1 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -1060,10 +1060,16 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+                             &&  mWmService.mPolicy.isKeyguardShowing())) {
+                     mTmpApplySurfaceChangesTransactionState.syswin = true;
+                 }
++                float preferredRefreshRate = w.mAttrs.preferredRefreshRate;
++                final P8DisplayPolicy p8DisplayPolicy = mWmService.mP8DisplayPolicy;
++                if (preferredRefreshRate > 60f && p8DisplayPolicy != null
++                        && p8DisplayPolicy.shouldCapTo60Hz(w, this)) {
++                    preferredRefreshRate = 60f;
++                }
+                 if (mTmpApplySurfaceChangesTransactionState.preferredRefreshRate == 0
+-                        && w.mAttrs.preferredRefreshRate != 0) {
++                        && preferredRefreshRate != 0) {
+                     mTmpApplySurfaceChangesTransactionState.preferredRefreshRate
+-                            = w.mAttrs.preferredRefreshRate;
++                            = preferredRefreshRate;
+                 }
+ 
+                 mTmpApplySurfaceChangesTransactionState.preferMinimalPostProcessing
+diff --git a/services/core/java/com/android/server/wm/P8DisplayPolicy.java b/services/core/java/com/android/server/wm/P8DisplayPolicy.java
+new file mode 100644
+index 000000000000..b495e7680767
+--- /dev/null
++++ b/services/core/java/com/android/server/wm/P8DisplayPolicy.java
+@@ -0,0 +1,531 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.wm;
++
++import android.content.ComponentName;
++import android.content.ContentResolver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageManager;
++import android.content.pm.PackageManagerInternal;
++import android.content.pm.ResolveInfo;
++import android.content.res.XmlResourceParser;
++import android.database.ContentObserver;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.PowerManager;
++import android.os.Process;
++import android.os.SystemClock;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.util.ArrayMap;
++import android.util.ArraySet;
++import android.util.Slog;
++import android.util.Xml;
++
++import com.android.internal.content.PackageMonitor;
++import com.android.internal.os.BackgroundThread;
++import com.android.internal.util.XmlUtils;
++
++import java.util.Arrays;
++import java.util.List;
++
++/**
++ * Lenovo P8 display policy: dynamic 90Hz gating and per-app render resolution scaling.
++ *
++ * High refresh rate (90Hz) is allowed by default only for the current home, SystemUI and
++ * Settings, plus packages listed in {@link #KEY_HIGH_REFRESH_ALLOWLIST}. Everything else is
++ * capped to 60Hz. Even allowlisted windows fall back to 60Hz while the IME is visible, during
++ * the cold-start/transition window, or when thermal status reaches MODERATE or worse.
++ *
++ * Render resolution scaling has three levels (80% default, 70% performance, 100% native) for
++ * managed apps. Hard-exempt core packages always stay at 100%. Overrides are stored in
++ * {@link #KEY_RENDER_SCALE_OVERRIDES} as comma-separated {@code package=percent} entries.
++ *
++ * All settings snapshots are immutable after publication and read without taking a lock from
++ * hot WM paths.
++ */
++final class P8DisplayPolicy {
++    static final String TAG = "P8AppControl";
++
++    static final String KEY_HIGH_REFRESH_ALLOWLIST = "p8_high_refresh_allowlist";
++    static final String KEY_RENDER_SCALE_OVERRIDES = "p8_render_scale_overrides";
++
++    static final int DEFAULT_RENDER_SCALE_PERCENT = 80;
++    static final int RENDER_SCALE_70 = 70;
++    static final int RENDER_SCALE_80 = 80;
++    static final int RENDER_SCALE_100 = 100;
++
++    private static final long COLD_START_WINDOW_MS = 1200L;
++    private static final float LOW_REFRESH_RATE = 60f;
++
++    private static final String PKG_SYSTEMUI = "com.android.systemui";
++    private static final String PKG_SETTINGS = "com.android.settings";
++    private static final String PKG_PERMISSION_CONTROLLER = "com.android.permissioncontroller";
++    private static final String PKG_PACKAGE_INSTALLER = "com.android.packageinstaller";
++    private static final String PKG_GOOGLE_PACKAGE_INSTALLER =
++            "com.google.android.packageinstaller";
++    private static final String PKG_APERTURE = "org.lineageos.aperture";
++    private static final String PKG_CAMERA2 = "com.android.camera2";
++    private static final String PKG_P8_PREFIX = "org.p8.";
++
++    private static final String[] DEFAULT_WEBVIEW_PACKAGES = {
++            "com.android.webview",
++            "com.google.android.webview",
++    };
++
++    private static final ArraySet<String> HARD_EXEMPT_PACKAGES = new ArraySet<>();
++
++    static {
++        HARD_EXEMPT_PACKAGES.add(PKG_SYSTEMUI);
++        HARD_EXEMPT_PACKAGES.add(PKG_SETTINGS);
++        HARD_EXEMPT_PACKAGES.add(PKG_PERMISSION_CONTROLLER);
++        HARD_EXEMPT_PACKAGES.add(PKG_PACKAGE_INSTALLER);
++        HARD_EXEMPT_PACKAGES.add(PKG_GOOGLE_PACKAGE_INSTALLER);
++        HARD_EXEMPT_PACKAGES.add(PKG_APERTURE);
++        HARD_EXEMPT_PACKAGES.add(PKG_CAMERA2);
++    }
++
++    private final WindowManagerService mWmService;
++    private final Context mContext;
++    private final Object mRebuildLock = new Object();
++    private final Runnable mColdStartExpiredRunnable;
++
++    // Immutable snapshots, replaced as a whole and read without locking.
++    private volatile ArraySet<String> mHighRefreshAllowlist = new ArraySet<>();
++    private volatile ArrayMap<String, Integer> mRenderScaleOverrides = new ArrayMap<>();
++    private volatile ArraySet<String> mManagedPackages = new ArraySet<>();
++    private volatile ArraySet<String> mWebViewPackages =
++            new ArraySet<>(Arrays.asList(DEFAULT_WEBVIEW_PACKAGES));
++
++    private volatile String mDefaultHomePackage;
++    private volatile String mDefaultImePackage;
++    private volatile boolean mThermalThrottle60Hz;
++    private volatile long mColdStartUntilUptimeMs;
++
++    private ContentObserver mSettingsObserver;
++    private PackageMonitor mPackageMonitor;
++    private PowerManager.OnThermalStatusChangedListener mThermalListener;
++
++    P8DisplayPolicy(WindowManagerService wmService) {
++        mWmService = wmService;
++        mContext = wmService.mContext;
++        mColdStartExpiredRunnable = () -> {
++            synchronized (mWmService.mGlobalLock) {
++                mWmService.requestTraversal();
++            }
++        };
++    }
++
++    void systemReady() {
++        final Handler handler = BackgroundThread.getHandler();
++        final ContentResolver resolver = mContext.getContentResolver();
++        final Uri highRefreshUri = Settings.Secure.getUriFor(KEY_HIGH_REFRESH_ALLOWLIST);
++        final Uri renderScaleUri = Settings.Secure.getUriFor(KEY_RENDER_SCALE_OVERRIDES);
++        final Uri defaultImeUri = Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD);
++
++        mSettingsObserver = new ContentObserver(handler) {
++            @Override
++            public void onChange(boolean selfChange) {
++                onChange(selfChange, null);
++            }
++
++            @Override
++            public void onChange(boolean selfChange, Uri uri) {
++                if (uri == null) {
++                    loadHighRefreshAllowlist();
++                    loadRenderScaleOverrides();
++                    refreshDefaultIme();
++                    requestTraversalFromBackground();
++                    return;
++                }
++                if (highRefreshUri.equals(uri)) {
++                    loadHighRefreshAllowlist();
++                    requestTraversalFromBackground();
++                } else if (renderScaleUri.equals(uri)) {
++                    loadRenderScaleOverrides();
++                } else if (defaultImeUri.equals(uri)) {
++                    refreshDefaultIme();
++                }
++            }
++        };
++        resolver.registerContentObserver(highRefreshUri, false, mSettingsObserver,
++                UserHandle.USER_ALL);
++        resolver.registerContentObserver(renderScaleUri, false, mSettingsObserver,
++                UserHandle.USER_ALL);
++        resolver.registerContentObserver(defaultImeUri, false, mSettingsObserver,
++                UserHandle.USER_ALL);
++
++        mPackageMonitor = new PackageMonitor() {
++            @Override
++            public void onPackageAdded(String packageName, int uid) {
++                refreshPackageState();
++            }
++
++            @Override
++            public void onPackageRemoved(String packageName, int uid) {
++                refreshPackageState();
++            }
++
++            @Override
++            public void onPackageModified(String packageName) {
++                refreshPackageState();
++            }
++        };
++        mPackageMonitor.register(mContext, UserHandle.SYSTEM, handler);
++
++        loadHighRefreshAllowlist();
++        loadRenderScaleOverrides();
++        refreshDynamicPackages();
++        rebuildManagedPackages();
++
++        final PowerManager pm = mWmService.mPowerManager;
++        if (pm != null) {
++            try {
++                mThermalThrottle60Hz = pm.getCurrentThermalStatus()
++                        >= PowerManager.THERMAL_STATUS_MODERATE;
++            } catch (Exception e) {
++                Slog.w(TAG, "Failed to read initial thermal status", e);
++            }
++            mThermalListener = status -> onThermalStatusChanged(status);
++            try {
++                pm.addThermalStatusListener(mContext.getMainExecutor(), mThermalListener);
++            } catch (Exception e) {
++                Slog.w(TAG, "Failed to register thermal status listener", e);
++            }
++        }
++    }
++
++    private void refreshPackageState() {
++        refreshDynamicPackages();
++        rebuildManagedPackages();
++    }
++
++    private void loadHighRefreshAllowlist() {
++        final String value = Settings.Secure.getStringForUser(
++                mContext.getContentResolver(), KEY_HIGH_REFRESH_ALLOWLIST, UserHandle.USER_SYSTEM);
++        final ArraySet<String> allowlist = new ArraySet<>();
++        if (value != null) {
++            for (String entry : value.split(",")) {
++                final String packageName = entry.trim();
++                if (!packageName.isEmpty()) {
++                    allowlist.add(packageName);
++                }
++            }
++        }
++        mHighRefreshAllowlist = allowlist;
++    }
++
++    private void loadRenderScaleOverrides() {
++        final String value = Settings.Secure.getStringForUser(
++                mContext.getContentResolver(), KEY_RENDER_SCALE_OVERRIDES,
++                UserHandle.USER_SYSTEM);
++        final ArrayMap<String, Integer> overrides = new ArrayMap<>();
++        if (value != null) {
++            for (String entry : value.split(",")) {
++                final String trimmed = entry.trim();
++                if (trimmed.isEmpty()) {
++                    continue;
++                }
++                final int separator = trimmed.indexOf('=');
++                if (separator <= 0 || separator == trimmed.length() - 1) {
++                    continue;
++                }
++                final String packageName = trimmed.substring(0, separator).trim();
++                final String percentStr = trimmed.substring(separator + 1).trim();
++                if (packageName.isEmpty()) {
++                    continue;
++                }
++                final int percent;
++                try {
++                    percent = Integer.parseInt(percentStr);
++                } catch (NumberFormatException e) {
++                    continue;
++                }
++                if (percent == RENDER_SCALE_70 || percent == RENDER_SCALE_80
++                        || percent == RENDER_SCALE_100) {
++                    overrides.put(packageName, percent);
++                }
++            }
++        }
++        mRenderScaleOverrides = overrides;
++    }
++
++    private void refreshDynamicPackages() {
++        refreshDefaultHome();
++        refreshDefaultIme();
++        loadWebViewPackages();
++    }
++
++    private void refreshDefaultHome() {
++        String homePackage = null;
++        try {
++            final PackageManagerInternal pm = mWmService.mPmInternal;
++            if (pm != null) {
++                final ComponentName home =
++                        pm.getDefaultHomeActivity(UserHandle.USER_SYSTEM);
++                if (home != null) {
++                    homePackage = home.getPackageName();
++                }
++            }
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to resolve default home", e);
++        }
++        if (homePackage == null) {
++            try {
++                final Intent homeIntent = new Intent(Intent.ACTION_MAIN)
++                        .addCategory(Intent.CATEGORY_HOME);
++                final ResolveInfo ri = mContext.getPackageManager().resolveActivity(
++                        homeIntent, PackageManager.MATCH_DEFAULT_ONLY);
++                if (ri != null && ri.activityInfo != null) {
++                    homePackage = ri.activityInfo.packageName;
++                }
++            } catch (Exception e) {
++                Slog.w(TAG, "Failed to resolve fallback home", e);
++            }
++        }
++        if (homePackage != null) {
++            mDefaultHomePackage = homePackage;
++        }
++    }
++
++    private void refreshDefaultIme() {
++        String imePackage = null;
++        try {
++            final String imeId = Settings.Secure.getStringForUser(
++                    mContext.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
++                    UserHandle.USER_SYSTEM);
++            if (imeId != null) {
++                final int slash = imeId.indexOf('/');
++                final String packageName =
++                        (slash >= 0 ? imeId.substring(0, slash) : imeId).trim();
++                if (!packageName.isEmpty()) {
++                    imePackage = packageName;
++                }
++            }
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to read default IME", e);
++        }
++        mDefaultImePackage = imePackage;
++    }
++
++    private void loadWebViewPackages() {
++        final ArraySet<String> packages =
++                new ArraySet<>(Arrays.asList(DEFAULT_WEBVIEW_PACKAGES));
++        XmlResourceParser parser = null;
++        try {
++            parser = mContext.getResources().getXml(
++                    com.android.internal.R.xml.config_webview_packages);
++            XmlUtils.beginDocument(parser, "webviewproviders");
++            while (true) {
++                XmlUtils.nextElement(parser);
++                final String element = parser.getName();
++                if (element == null) {
++                    break;
++                }
++                if ("webviewprovider".equals(element)) {
++                    final String packageName =
++                            parser.getAttributeValue(null, "packageName");
++                    if (packageName != null && !packageName.isEmpty()) {
++                        packages.add(packageName);
++                    }
++                }
++            }
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to load WebView provider packages", e);
++        } finally {
++            if (parser != null) {
++                parser.close();
++            }
++        }
++        mWebViewPackages = packages;
++    }
++
++    private void rebuildManagedPackages() {
++        synchronized (mRebuildLock) {
++            final ArraySet<String> managed = new ArraySet<>();
++            final PackageManagerInternal pm = mWmService.mPmInternal;
++            if (pm == null) {
++                mManagedPackages = managed;
++                return;
++            }
++            try {
++                final ArraySet<String> launcherPackages = new ArraySet<>();
++                try {
++                    final Intent launcherIntent = new Intent(Intent.ACTION_MAIN)
++                            .addCategory(Intent.CATEGORY_LAUNCHER);
++                    final List<ResolveInfo> resolved = pm.queryIntentActivities(
++                            launcherIntent, null, 0L, Process.SYSTEM_UID,
++                            UserHandle.USER_SYSTEM);
++                    if (resolved != null) {
++                        for (int i = 0; i < resolved.size(); i++) {
++                            final ResolveInfo ri = resolved.get(i);
++                            if (ri != null && ri.activityInfo != null
++                                    && ri.activityInfo.packageName != null) {
++                                launcherPackages.add(ri.activityInfo.packageName);
++                            }
++                        }
++                    }
++                } catch (Exception e) {
++                    Slog.w(TAG, "Failed to query launcher activities", e);
++                }
++
++                final List<ApplicationInfo> apps = pm.getInstalledApplications(
++                        0L, UserHandle.USER_SYSTEM, Process.SYSTEM_UID);
++                if (apps != null) {
++                    for (int i = 0; i < apps.size(); i++) {
++                        final ApplicationInfo ai = apps.get(i);
++                        if (ai == null || ai.packageName == null) {
++                            continue;
++                        }
++                        if (isHardExemptPackage(ai.packageName, ai.uid)) {
++                            continue;
++                        }
++                        final boolean thirdParty = ai.uid >= Process.FIRST_APPLICATION_UID
++                                && (ai.flags & (ApplicationInfo.FLAG_SYSTEM
++                                        | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
++                        if (thirdParty || launcherPackages.contains(ai.packageName)) {
++                            managed.add(ai.packageName);
++                        }
++                    }
++                }
++            } catch (Exception e) {
++                Slog.w(TAG, "Failed to build managed package list", e);
++            }
++            mManagedPackages = managed;
++        }
++    }
++
++    private boolean isHardExemptPackage(String packageName, int uid) {
++        if (packageName == null) {
++            return true;
++        }
++        if (uid < Process.FIRST_APPLICATION_UID) {
++            return true;
++        }
++        if (HARD_EXEMPT_PACKAGES.contains(packageName)) {
++            return true;
++        }
++        if (packageName.startsWith(PKG_P8_PREFIX)) {
++            return true;
++        }
++        if (packageName.equals(mDefaultHomePackage)
++                || packageName.equals(mDefaultImePackage)) {
++            return true;
++        }
++        return mWebViewPackages.contains(packageName);
++    }
++
++    /**
++     * Returns the render scale percentage (70, 80 or 100) for a package.
++     * Hard-exempt core packages and unmanaged system packages always return 100.
++     */
++    int getRenderScalePercent(String packageName, int uid) {
++        if (packageName == null) {
++            return RENDER_SCALE_100;
++        }
++        if (isHardExemptPackage(packageName, uid)) {
++            return RENDER_SCALE_100;
++        }
++        if (!mManagedPackages.contains(packageName)) {
++            return RENDER_SCALE_100;
++        }
++        final Integer override = mRenderScaleOverrides.get(packageName);
++        if (override != null) {
++            final int percent = override;
++            if (percent == RENDER_SCALE_70 || percent == RENDER_SCALE_80
++                    || percent == RENDER_SCALE_100) {
++                return percent;
++            }
++        }
++        return DEFAULT_RENDER_SCALE_PERCENT;
++    }
++
++    /**
++     * Returns true when the window must be capped to 60Hz.
++     */
++    boolean shouldCapTo60Hz(WindowState w, DisplayContent dc) {
++        if (mThermalThrottle60Hz) {
++            return true;
++        }
++        if (SystemClock.uptimeMillis() < mColdStartUntilUptimeMs) {
++            return true;
++        }
++        if (dc != null) {
++            final WindowState imeWindow = dc.mInputMethodWindow;
++            if (imeWindow != null && imeWindow.isVisible() && imeWindow.isDisplayed()) {
++                return true;
++            }
++        }
++        if (w == null) {
++            return false;
++        }
++        if (w.isActivityTypeHome()
++                || (w.mActivityRecord != null && w.mActivityRecord.isActivityTypeHome())) {
++            return false;
++        }
++        final String packageName = w.getOwningPackage();
++        if (packageName == null) {
++            return true;
++        }
++        if (PKG_SYSTEMUI.equals(packageName) || PKG_SETTINGS.equals(packageName)) {
++            return false;
++        }
++        return !mHighRefreshAllowlist.contains(packageName);
++    }
++
++    void notifyColdStart() {
++        final long now = SystemClock.uptimeMillis();
++        mColdStartUntilUptimeMs = now + COLD_START_WINDOW_MS;
++        mWmService.mH.removeCallbacks(mColdStartExpiredRunnable);
++        mWmService.mH.postDelayed(mColdStartExpiredRunnable, COLD_START_WINDOW_MS);
++        mWmService.requestTraversal();
++    }
++
++    private void onThermalStatusChanged(int status) {
++        final boolean throttle = status >= PowerManager.THERMAL_STATUS_MODERATE;
++        if (mThermalThrottle60Hz == throttle) {
++            return;
++        }
++        synchronized (mWmService.mGlobalLock) {
++            mThermalThrottle60Hz = throttle;
++            mWmService.requestTraversal();
++        }
++    }
++
++    private void requestTraversalFromBackground() {
++        synchronized (mWmService.mGlobalLock) {
++            mWmService.requestTraversal();
++        }
++    }
++
++    /**
++     * Returns the highest refresh rate this policy allows for a window request. A non-positive
++     * request means "unspecified" and stays unspecified when not capped; explicit lower requests
++     * (for example 30fps) are preserved.
++     */
++    float capRefreshRate(float requestedMaxRefreshRate, boolean shouldCap) {
++        if (!shouldCap) {
++            return requestedMaxRefreshRate;
++        }
++        if (requestedMaxRefreshRate <= 0f || requestedMaxRefreshRate > LOW_REFRESH_RATE) {
++            return LOW_REFRESH_RATE;
++        }
++        return requestedMaxRefreshRate;
++    }
++}
+diff --git a/services/core/java/com/android/server/wm/RefreshRatePolicy.java b/services/core/java/com/android/server/wm/RefreshRatePolicy.java
+index 5ce8a32aa141..dcbd27009238 100644
+--- a/services/core/java/com/android/server/wm/RefreshRatePolicy.java
++++ b/services/core/java/com/android/server/wm/RefreshRatePolicy.java
+@@ -132,6 +132,18 @@ class RefreshRatePolicy {
+             // Unspecified, use default mode.
+             return 0;
+         }
++        final P8DisplayPolicy p8 = mWmService.mP8DisplayPolicy;
++        if (p8 != null && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
++            for (Display.Mode mode : mDisplayInfo.appsSupportedModes) {
++                if (preferredDisplayModeId == mode.getModeId()) {
++                    if (mode.getRefreshRate() <= 60f) {
++                        return preferredDisplayModeId;
++                    }
++                    break;
++                }
++            }
++            return mLowRefreshRateMode != null ? mLowRefreshRateMode.getModeId() : 0;
++        }
+         return preferredDisplayModeId;
+     }
+ 
+@@ -224,6 +236,17 @@ class RefreshRatePolicy {
+     }
+ 
+     boolean updateFrameRateVote(WindowState w) {
++        boolean changed = updateFrameRateVoteInner(w);
++        final P8DisplayPolicy p8 = mWmService.mP8DisplayPolicy;
++        if (p8 != null && w.mFrameRateVote.mRefreshRate > 60f
++                && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
++            changed |= w.mFrameRateVote.update(60f, w.mFrameRateVote.mCompatibility,
++                    w.mFrameRateVote.mSelectionStrategy);
++        }
++        return changed;
++    }
++
++    private boolean updateFrameRateVoteInner(WindowState w) {
+         @DisplayManager.SwitchingType int refreshRateSwitchingType =
+                 mWmService.mDisplayManagerInternal.getRefreshRateSwitchingType();
+ 
+@@ -276,46 +299,49 @@ class RefreshRatePolicy {
+     }
+ 
+     float getPreferredMinRefreshRate(WindowState w) {
++        float minRefreshRate;
+         // If app is animating, it's not able to control refresh rate because we want the animation
+         // to run in default refresh rate.
+         if (w.isAnimationRunningSelfOrParent() || w.isInsetsAnimationRunning()) {
+-            return 0;
++            minRefreshRate = 0;
++        } else if (w.mAttrs.preferredMinDisplayRefreshRate > 0) {
++            minRefreshRate = w.mAttrs.preferredMinDisplayRefreshRate;
++        } else {
++            String packageName = w.getOwningPackage();
++            // If app is using Camera, we set both the min and max refresh rate to the camera's
++            // preferred refresh rate to make sure we don't end up with a refresh rate lower
++            // than the camera capture rate, which will lead to dropping camera frames.
++            RefreshRateRange range = mNonHighRefreshRatePackages.get(packageName);
++            minRefreshRate = range != null ? range.min : 0;
+         }
+ 
+-        if (w.mAttrs.preferredMinDisplayRefreshRate > 0) {
+-            return w.mAttrs.preferredMinDisplayRefreshRate;
++        final P8DisplayPolicy p8 = mWmService.mP8DisplayPolicy;
++        if (p8 != null && minRefreshRate > 60f
++                && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
++            return 60f;
+         }
+-
+-        String packageName = w.getOwningPackage();
+-        // If app is using Camera, we set both the min and max refresh rate to the camera's
+-        // preferred refresh rate to make sure we don't end up with a refresh rate lower
+-        // than the camera capture rate, which will lead to dropping camera frames.
+-        RefreshRateRange range = mNonHighRefreshRatePackages.get(packageName);
+-        if (range != null) {
+-            return range.min;
+-        }
+-
+-        return 0;
++        return minRefreshRate;
+     }
+ 
+     float getPreferredMaxRefreshRate(WindowState w) {
++        float maxRefreshRate;
+         // If app is animating, it's not able to control refresh rate because we want the animation
+         // to run in default refresh rate.
+         if (w.isAnimationRunningSelfOrParent() || w.isInsetsAnimationRunning()) {
+-            return 0;
+-        }
+-
+-        if (w.mAttrs.preferredMaxDisplayRefreshRate > 0) {
+-            return w.mAttrs.preferredMaxDisplayRefreshRate;
++            maxRefreshRate = 0;
++        } else if (w.mAttrs.preferredMaxDisplayRefreshRate > 0) {
++            maxRefreshRate = w.mAttrs.preferredMaxDisplayRefreshRate;
++        } else {
++            final String packageName = w.getOwningPackage();
++            // If app is using Camera, force it to default (lower) refresh rate.
++            RefreshRateRange range = mNonHighRefreshRatePackages.get(packageName);
++            maxRefreshRate = range != null ? range.max : 0;
+         }
+ 
+-        final String packageName = w.getOwningPackage();
+-        // If app is using Camera, force it to default (lower) refresh rate.
+-        RefreshRateRange range = mNonHighRefreshRatePackages.get(packageName);
+-        if (range != null) {
+-            return range.max;
++        final P8DisplayPolicy p8 = mWmService.mP8DisplayPolicy;
++        if (p8 != null && p8.shouldCapTo60Hz(w, w.getDisplayContent())) {
++            return p8.capRefreshRate(maxRefreshRate, true);
+         }
+-
+-        return 0;
++        return maxRefreshRate;
+     }
+ }
+diff --git a/services/core/java/com/android/server/wm/WindowManagerService.java b/services/core/java/com/android/server/wm/WindowManagerService.java
+index 24aacd6358eb..8e2d27298bc5 100644
+--- a/services/core/java/com/android/server/wm/WindowManagerService.java
++++ b/services/core/java/com/android/server/wm/WindowManagerService.java
+@@ -1107,6 +1107,9 @@ public class WindowManagerService extends IWindowManager.Stub
+ 
+     final HighRefreshRateDenylist mHighRefreshRateDenylist;
+ 
++    /** Lenovo P8 dynamic refresh rate and app render resolution policy. */
++    final P8DisplayPolicy mP8DisplayPolicy;
++
+     // Maintainer of a collection of all possible DisplayInfo for all configurations of the
+     // logical displays.
+     final PossibleDisplayInfoMapper mPossibleDisplayInfoMapper;
+@@ -1429,6 +1432,7 @@ public class WindowManagerService extends IWindowManager.Stub
+         mDragDropController = new DragDropController(this, mH.getLooper());
+ 
+         mHighRefreshRateDenylist = HighRefreshRateDenylist.create(context.getResources());
++        mP8DisplayPolicy = new P8DisplayPolicy(this);
+ 
+         mConstants = new WindowManagerConstants(this, DeviceConfigInterface.REAL);
+         mConstants.start(new HandlerExecutor(mH));
+@@ -1847,6 +1851,7 @@ public class WindowManagerService extends IWindowManager.Stub
+             displayPolicy.addWindowLw(win, attrs);
+             displayPolicy.setDropInputModePolicy(win, win.mAttrs);
+             if (type == TYPE_APPLICATION_STARTING && activity != null) {
++                mP8DisplayPolicy.notifyColdStart();
+                 activity.attachStartingWindow(win);
+                 ProtoLog.v(WM_DEBUG_STARTING_WINDOW, "addWindow: %s startingWindow=%s",
+                         activity, win);
+@@ -5562,6 +5567,7 @@ public class WindowManagerService extends IWindowManager.Stub
+         mPolicy.systemReady();
+         mRoot.forAllDisplayPolicies(DisplayPolicy::systemReady);
+         mSnapshotController.systemReady();
++        mP8DisplayPolicy.systemReady();
+         UiThread.getHandler().post(mSettingsObserver::loadSettings);
+         IVrManager vrManager = IVrManager.Stub.asInterface(
+                 ServiceManager.getService(Context.VR_SERVICE));
+-- 
+2.53.0
+
