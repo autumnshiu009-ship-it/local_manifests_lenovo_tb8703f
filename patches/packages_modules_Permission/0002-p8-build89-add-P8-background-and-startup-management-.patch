@@ -1,0 +1,1107 @@
+From a0985d259a54673f68c8c6aa105c5324409c49e5 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 19 Dec 2026 06:39:37 +0800
+Subject: [PATCH] p8-build89: add P8 background and startup management screen
+
+Add P8AppControlActivity inside PermissionController with per-app
+autostart, chain-start and background-run controls, its resources and
+manifest registration protected by MANAGE_APP_OPS_MODES. Request
+FORCE_STOP_PACKAGES for the stop action and launch the activity directly
+from the permission manager entry instead of the removed standalone
+P8AppControl package.
+
+Change-Id: I14f97ce804d934ff4067762b18956ee22b5225c9
+---
+ PermissionController/AndroidManifest.xml      |   9 +
+ .../drawable/p8_appcontrol_ic_arrow_back.xml  |  10 +
+ .../res/drawable/p8_appcontrol_ic_search.xml  |  10 +
+ .../res/layout/p8_appcontrol_activity.xml     |  95 +++
+ .../res/layout/p8_appcontrol_item.xml         | 219 +++++++
+ .../values-zh-rCN/p8_appcontrol_strings.xml   |  20 +
+ .../res/values/p8_appcontrol_strings.xml      |  20 +
+ .../res/values/p8_appcontrol_themes.xml       |   8 +
+ .../p8/P8AppControlActivity.java              | 570 ++++++++++++++++++
+ .../ManageStandardPermissionsFragment.java    |   6 +-
+ .../com.android.permissioncontroller.xml      |   1 +
+ 11 files changed, 964 insertions(+), 4 deletions(-)
+ create mode 100644 PermissionController/res/drawable/p8_appcontrol_ic_arrow_back.xml
+ create mode 100644 PermissionController/res/drawable/p8_appcontrol_ic_search.xml
+ create mode 100644 PermissionController/res/layout/p8_appcontrol_activity.xml
+ create mode 100644 PermissionController/res/layout/p8_appcontrol_item.xml
+ create mode 100644 PermissionController/res/values-zh-rCN/p8_appcontrol_strings.xml
+ create mode 100644 PermissionController/res/values/p8_appcontrol_strings.xml
+ create mode 100644 PermissionController/res/values/p8_appcontrol_themes.xml
+ create mode 100644 PermissionController/src/com/android/permissioncontroller/p8/P8AppControlActivity.java
+
+diff --git a/PermissionController/AndroidManifest.xml b/PermissionController/AndroidManifest.xml
+index 01d0443d4..58ea85dba 100644
+--- a/PermissionController/AndroidManifest.xml
++++ b/PermissionController/AndroidManifest.xml
+@@ -54,6 +54,7 @@
+     <uses-permission android:name="android.permission.MANAGE_APP_HIBERNATION" />
+     <uses-permission android:name="android.permission.MANAGE_SENSOR_PRIVACY" />
+     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
++    <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+     <uses-permission android:name="android.permission.MANAGE_SAFETY_CENTER" />
+     <uses-permission android:name="android.permission.READ_SAFETY_CENTER_STATUS" />
+@@ -624,6 +625,14 @@
+         <receiver android:name="com.android.permissioncontroller.permission.service.ExemptRestrictedPermission"
+                   android:exported="false" />
+ 
++        <activity
++            android:name=".p8.P8AppControlActivity"
++            android:exported="true"
++            android:label="@string/p8_appcontrol_title"
++            android:permission="android.permission.MANAGE_APP_OPS_MODES"
++            android:theme="@style/Theme.P8AppControl"
++            android:windowSoftInputMode="adjustResize" />
++
+         <activity
+             android:name="com.android.permissioncontroller.safetycenter.ui.SafetyCenterActivity"
+             android:enabled="@bool/is_at_least_t"
+diff --git a/PermissionController/res/drawable/p8_appcontrol_ic_arrow_back.xml b/PermissionController/res/drawable/p8_appcontrol_ic_arrow_back.xml
+new file mode 100644
+index 000000000..22c5a3690
+--- /dev/null
++++ b/PermissionController/res/drawable/p8_appcontrol_ic_arrow_back.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" />
++</vector>
+diff --git a/PermissionController/res/drawable/p8_appcontrol_ic_search.xml b/PermissionController/res/drawable/p8_appcontrol_ic_search.xml
+new file mode 100644
+index 000000000..3519a5ca3
+--- /dev/null
++++ b/PermissionController/res/drawable/p8_appcontrol_ic_search.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M15.5,14h-0.79l-0.28,-0.27C15.41,12.59 16,11.11 16,9.5 16,5.91 13.09,3 9.5,3S3,5.91 3,9.5 5.91,16 9.5,16c1.61,0 3.09,-0.59 4.23,-1.57l0.27,0.28v0.79l5,4.99L20.49,19l-4.99,-5zM9.5,14C7.01,14 5,11.99 5,9.5S7.01,5 9.5,5 14,7.01 14,9.5 11.99,14 9.5,14z" />
++</vector>
+diff --git a/PermissionController/res/layout/p8_appcontrol_activity.xml b/PermissionController/res/layout/p8_appcontrol_activity.xml
+new file mode 100644
+index 000000000..101ea1f8e
+--- /dev/null
++++ b/PermissionController/res/layout/p8_appcontrol_activity.xml
+@@ -0,0 +1,95 @@
++<?xml version="1.0" encoding="utf-8"?>
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:id="@+id/p8_appcontrol_root"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:background="?attr/colorSurface"
++    android:orientation="vertical">
++
++    <com.google.android.material.appbar.MaterialToolbar
++        android:id="@+id/p8_appcontrol_toolbar"
++        android:layout_width="match_parent"
++        android:layout_height="?attr/actionBarSize"
++        android:background="?attr/colorSurface"
++        app:navigationIcon="@drawable/p8_appcontrol_ic_arrow_back"
++        app:navigationIconTint="?attr/colorOnSurface"
++        app:title="@string/p8_appcontrol_title"
++        app:titleTextColor="?attr/colorOnSurface" />
++
++    <LinearLayout
++        android:id="@+id/p8_appcontrol_header_container"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:orientation="vertical">
++
++        <com.google.android.material.textfield.TextInputLayout
++            android:id="@+id/p8_appcontrol_search_layout"
++            style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="16dp"
++            android:layout_marginTop="4dp"
++            android:layout_marginEnd="16dp"
++            android:layout_marginBottom="4dp"
++            android:hint="@string/p8_appcontrol_search_hint"
++            app:boxCornerRadiusBottomEnd="24dp"
++            app:boxCornerRadiusBottomStart="24dp"
++            app:boxCornerRadiusTopEnd="24dp"
++            app:boxCornerRadiusTopStart="24dp"
++            app:startIconDrawable="@drawable/p8_appcontrol_ic_search"
++            app:startIconTint="?attr/colorOnSurfaceVariant">
++
++            <com.google.android.material.textfield.TextInputEditText
++                android:id="@+id/p8_appcontrol_search_input"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:imeOptions="actionSearch"
++                android:inputType="text"
++                android:maxLines="1"
++                android:singleLine="true" />
++        </com.google.android.material.textfield.TextInputLayout>
++    </LinearLayout>
++
++    <FrameLayout
++        android:layout_width="match_parent"
++        android:layout_height="0dp"
++        android:layout_weight="1">
++
++        <androidx.recyclerview.widget.RecyclerView
++            android:id="@+id/p8_appcontrol_app_list"
++            android:layout_width="match_parent"
++            android:layout_height="match_parent"
++            android:clipToPadding="false"
++            android:paddingTop="4dp"
++            android:paddingBottom="16dp"
++            android:scrollbars="vertical" />
++
++        <LinearLayout
++            android:id="@+id/p8_appcontrol_state_container"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center"
++            android:gravity="center"
++            android:orientation="vertical"
++            android:padding="32dp">
++
++            <ProgressBar
++                android:id="@+id/p8_appcontrol_loading_progress"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:indeterminate="true" />
++
++            <TextView
++                android:id="@+id/p8_appcontrol_empty_view"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginTop="12dp"
++                android:gravity="center"
++                android:text="@string/p8_appcontrol_loading"
++                android:textAppearance="?attr/textAppearanceBodyLarge"
++                android:textColor="?attr/colorOnSurfaceVariant"
++                android:visibility="gone" />
++        </LinearLayout>
++    </FrameLayout>
++</LinearLayout>
+diff --git a/PermissionController/res/layout/p8_appcontrol_item.xml b/PermissionController/res/layout/p8_appcontrol_item.xml
+new file mode 100644
+index 000000000..e732ebd5d
+--- /dev/null
++++ b/PermissionController/res/layout/p8_appcontrol_item.xml
+@@ -0,0 +1,219 @@
++<?xml version="1.0" encoding="utf-8"?>
++<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    style="@style/Widget.Material3.CardView.Outlined"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:layout_marginStart="16dp"
++    android:layout_marginTop="12dp"
++    android:layout_marginEnd="16dp"
++    app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
++    app:cardCornerRadius="16dp"
++    app:cardElevation="0dp"
++    app:strokeColor="?attr/colorOutlineVariant"
++    app:strokeWidth="1dp">
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:orientation="vertical"
++        android:padding="16dp">
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:gravity="center_vertical"
++            android:orientation="horizontal">
++
++            <ImageView
++                android:id="@+id/p8_appcontrol_app_icon"
++                android:layout_width="44dp"
++                android:layout_height="44dp"
++                android:layout_marginEnd="12dp"
++                android:importantForAccessibility="no" />
++
++            <LinearLayout
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:orientation="vertical">
++
++                <TextView
++                    android:id="@+id/p8_appcontrol_app_name"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:ellipsize="end"
++                    android:singleLine="true"
++                    android:textAppearance="?attr/textAppearanceTitleMedium"
++                    android:textColor="?attr/colorOnSurface" />
++
++                <TextView
++                    android:id="@+id/p8_appcontrol_app_package"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:ellipsize="end"
++                    android:singleLine="true"
++                    android:textAppearance="?attr/textAppearanceBodySmall"
++                    android:textColor="?attr/colorOnSurfaceVariant" />
++            </LinearLayout>
++
++            <com.google.android.material.button.MaterialButton
++                android:id="@+id/p8_appcontrol_stop_button"
++                style="@style/Widget.Material3.Button.TonalButton"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="8dp"
++                android:minWidth="0dp"
++                android:minHeight="40dp"
++                android:paddingStart="16dp"
++                android:paddingEnd="16dp"
++                android:text="@string/p8_appcontrol_action_stop"
++                android:textAllCaps="false" />
++        </LinearLayout>
++
++        <TextView
++            android:id="@+id/p8_appcontrol_readonly_notice"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:background="?attr/colorSurfaceContainer"
++            android:padding="10dp"
++            android:text="@string/p8_appcontrol_system_app_not_managed"
++            android:textAppearance="?attr/textAppearanceBodySmall"
++            android:textColor="?attr/colorOnSurfaceVariant"
++            android:visibility="gone" />
++
++        <View
++            android:layout_width="match_parent"
++            android:layout_height="1dp"
++            android:layout_marginTop="12dp"
++            android:background="?attr/colorOutlineVariant" />
++
++        <LinearLayout
++            android:id="@+id/p8_appcontrol_row_autostart"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="2dp"
++            android:background="?attr/selectableItemBackground"
++            android:clickable="true"
++            android:focusable="true"
++            android:gravity="center_vertical"
++            android:minHeight="56dp"
++            android:orientation="horizontal"
++            android:paddingTop="6dp"
++            android:paddingBottom="6dp">
++
++            <LinearLayout
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:orientation="vertical">
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/p8_appcontrol_switch_autostart"
++                    android:textAppearance="?attr/textAppearanceBodyLarge"
++                    android:textColor="?attr/colorOnSurface" />
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/p8_appcontrol_switch_autostart_summary"
++                    android:textAppearance="?attr/textAppearanceBodySmall"
++                    android:textColor="?attr/colorOnSurfaceVariant" />
++            </LinearLayout>
++
++            <com.google.android.material.materialswitch.MaterialSwitch
++                android:id="@+id/p8_appcontrol_switch_autostart"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="12dp"
++                android:minHeight="48dp" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/p8_appcontrol_row_chainstart"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:background="?attr/selectableItemBackground"
++            android:clickable="true"
++            android:focusable="true"
++            android:gravity="center_vertical"
++            android:minHeight="56dp"
++            android:orientation="horizontal"
++            android:paddingTop="6dp"
++            android:paddingBottom="6dp">
++
++            <LinearLayout
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:orientation="vertical">
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/p8_appcontrol_switch_chainstart"
++                    android:textAppearance="?attr/textAppearanceBodyLarge"
++                    android:textColor="?attr/colorOnSurface" />
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/p8_appcontrol_switch_chainstart_summary"
++                    android:textAppearance="?attr/textAppearanceBodySmall"
++                    android:textColor="?attr/colorOnSurfaceVariant" />
++            </LinearLayout>
++
++            <com.google.android.material.materialswitch.MaterialSwitch
++                android:id="@+id/p8_appcontrol_switch_chainstart"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="12dp"
++                android:minHeight="48dp" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/p8_appcontrol_row_background"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:background="?attr/selectableItemBackground"
++            android:clickable="true"
++            android:focusable="true"
++            android:gravity="center_vertical"
++            android:minHeight="56dp"
++            android:orientation="horizontal"
++            android:paddingTop="6dp"
++            android:paddingBottom="6dp">
++
++            <LinearLayout
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:orientation="vertical">
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/p8_appcontrol_switch_background"
++                    android:textAppearance="?attr/textAppearanceBodyLarge"
++                    android:textColor="?attr/colorOnSurface" />
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/p8_appcontrol_switch_background_summary"
++                    android:textAppearance="?attr/textAppearanceBodySmall"
++                    android:textColor="?attr/colorOnSurfaceVariant" />
++            </LinearLayout>
++
++            <com.google.android.material.materialswitch.MaterialSwitch
++                android:id="@+id/p8_appcontrol_switch_background"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="12dp"
++                android:minHeight="48dp" />
++        </LinearLayout>
++    </LinearLayout>
++</com.google.android.material.card.MaterialCardView>
+diff --git a/PermissionController/res/values-zh-rCN/p8_appcontrol_strings.xml b/PermissionController/res/values-zh-rCN/p8_appcontrol_strings.xml
+new file mode 100644
+index 000000000..8fb82059c
+--- /dev/null
++++ b/PermissionController/res/values-zh-rCN/p8_appcontrol_strings.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="p8_appcontrol_title">后台与自启动管理</string>
++    <string name="p8_appcontrol_back">返回</string>
++    <string name="p8_appcontrol_search_hint">搜索应用名称或包名</string>
++    <string name="p8_appcontrol_loading">正在加载应用…</string>
++    <string name="p8_appcontrol_empty_list">没有可管理的第三方应用</string>
++    <string name="p8_appcontrol_single_app_missing">未找到该应用</string>
++    <string name="p8_appcontrol_switch_autostart">自启动</string>
++    <string name="p8_appcontrol_switch_autostart_summary">允许应用自行启动</string>
++    <string name="p8_appcontrol_switch_chainstart">关联启动</string>
++    <string name="p8_appcontrol_switch_chainstart_summary">允许被其他应用关联启动</string>
++    <string name="p8_appcontrol_switch_background">后台运行</string>
++    <string name="p8_appcontrol_switch_background_summary">允许应用在后台保持运行</string>
++    <string name="p8_appcontrol_system_app_not_managed">系统应用不受此类限制</string>
++    <string name="p8_appcontrol_action_stop">停止</string>
++    <string name="p8_appcontrol_stop_done">已停止 %1$s</string>
++    <string name="p8_appcontrol_stop_failed">停止应用失败</string>
++    <string name="p8_appcontrol_update_failed">保存设置失败</string>
++</resources>
+diff --git a/PermissionController/res/values/p8_appcontrol_strings.xml b/PermissionController/res/values/p8_appcontrol_strings.xml
+new file mode 100644
+index 000000000..a3089444a
+--- /dev/null
++++ b/PermissionController/res/values/p8_appcontrol_strings.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="p8_appcontrol_title">Background &amp; Startup</string>
++    <string name="p8_appcontrol_back">Back</string>
++    <string name="p8_appcontrol_search_hint">Search app name or package</string>
++    <string name="p8_appcontrol_loading">Loading apps…</string>
++    <string name="p8_appcontrol_empty_list">No third-party apps to manage</string>
++    <string name="p8_appcontrol_single_app_missing">App not found</string>
++    <string name="p8_appcontrol_switch_autostart">Autostart</string>
++    <string name="p8_appcontrol_switch_autostart_summary">Allow the app to start automatically</string>
++    <string name="p8_appcontrol_switch_chainstart">Chain start</string>
++    <string name="p8_appcontrol_switch_chainstart_summary">Allow the app to be launched by other apps</string>
++    <string name="p8_appcontrol_switch_background">Run in background</string>
++    <string name="p8_appcontrol_switch_background_summary">Allow the app to keep running in the background</string>
++    <string name="p8_appcontrol_system_app_not_managed">System apps are not subject to these restrictions</string>
++    <string name="p8_appcontrol_action_stop">Stop</string>
++    <string name="p8_appcontrol_stop_done">Stopped %1$s</string>
++    <string name="p8_appcontrol_stop_failed">Failed to stop app</string>
++    <string name="p8_appcontrol_update_failed">Failed to save setting</string>
++</resources>
+diff --git a/PermissionController/res/values/p8_appcontrol_themes.xml b/PermissionController/res/values/p8_appcontrol_themes.xml
+new file mode 100644
+index 000000000..5fbe7519f
+--- /dev/null
++++ b/PermissionController/res/values/p8_appcontrol_themes.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <style name="Theme.P8AppControl" parent="Theme.Material3.DayNight.NoActionBar">
++        <item name="android:windowBackground">?attr/colorSurface</item>
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++    </style>
++</resources>
+diff --git a/PermissionController/src/com/android/permissioncontroller/p8/P8AppControlActivity.java b/PermissionController/src/com/android/permissioncontroller/p8/P8AppControlActivity.java
+new file mode 100644
+index 000000000..044c34be6
+--- /dev/null
++++ b/PermissionController/src/com/android/permissioncontroller/p8/P8AppControlActivity.java
+@@ -0,0 +1,570 @@
++package com.android.permissioncontroller.p8;
++
++import android.app.ActivityManager;
++import android.app.AppOpsManager;
++import android.content.Intent;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageManager;
++import android.content.res.Configuration;
++import android.graphics.drawable.Drawable;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.Process;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.text.Editable;
++import android.text.TextUtils;
++import android.text.TextWatcher;
++import android.util.Log;
++import android.view.LayoutInflater;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.ImageView;
++import android.widget.ProgressBar;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.annotation.NonNull;
++import androidx.appcompat.app.AppCompatActivity;
++import androidx.core.graphics.Insets;
++import androidx.core.view.ViewCompat;
++import androidx.core.view.WindowCompat;
++import androidx.core.view.WindowInsetsCompat;
++import androidx.core.view.WindowInsetsControllerCompat;
++import androidx.recyclerview.widget.LinearLayoutManager;
++import androidx.recyclerview.widget.RecyclerView;
++
++import com.android.permissioncontroller.R;
++
++import com.google.android.material.appbar.MaterialToolbar;
++import com.google.android.material.button.MaterialButton;
++import com.google.android.material.color.DynamicColors;
++import com.google.android.material.materialswitch.MaterialSwitch;
++import com.google.android.material.textfield.TextInputEditText;
++
++import java.text.Collator;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/**
++ * Framework-only management UI for Lenovo P8 background and startup policies.
++ *
++ * Autostart and chain-start whitelists live in Settings.Secure; background running permission
++ * is stored in the native AppOpsManager ops OP_RUN_IN_BACKGROUND and
++ * OP_RUN_ANY_IN_BACKGROUND. The activity is intentionally non-persistent and owns no
++ * background service.
++ */
++public class P8AppControlActivity extends AppCompatActivity {
++    private static final String TAG = "P8AppControl";
++    private static final String EXTRA_PACKAGE_NAME = "package_name";
++    private static final String KEY_AUTOSTART_ALLOWLIST = "p8_autostart_allowlist";
++    private static final String KEY_CHAINSTART_ALLOWLIST = "p8_chainstart_allowlist";
++
++    private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
++    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
++    private final Set<String> mAutoStartAllowlist = new HashSet<>();
++    private final Set<String> mChainStartAllowlist = new HashSet<>();
++
++    private PackageManager mPackageManager;
++    private AppOpsManager mAppOpsManager;
++    private ActivityManager mActivityManager;
++    private View mHeaderContainer;
++    private TextInputEditText mSearchInput;
++    private RecyclerView mRecyclerView;
++    private View mStateContainer;
++    private ProgressBar mLoadingProgress;
++    private TextView mEmptyView;
++    private AppAdapter mAdapter;
++
++    private List<AppItem> mAllApps = new ArrayList<>();
++    private String mSinglePackage;
++    private boolean mLoaded;
++
++    @Override
++    protected void onCreate(Bundle savedInstanceState) {
++        DynamicColors.applyToActivityIfAvailable(this);
++        super.onCreate(savedInstanceState);
++        setContentView(R.layout.p8_appcontrol_activity);
++        setupSystemBars();
++
++        mPackageManager = getPackageManager();
++        mAppOpsManager = getSystemService(AppOpsManager.class);
++        mActivityManager = getSystemService(ActivityManager.class);
++
++        final MaterialToolbar toolbar = findViewById(R.id.p8_appcontrol_toolbar);
++        toolbar.setNavigationContentDescription(R.string.p8_appcontrol_back);
++        toolbar.setNavigationOnClickListener(v -> getOnBackPressedDispatcher().onBackPressed());
++
++        mHeaderContainer = findViewById(R.id.p8_appcontrol_header_container);
++        mSearchInput = findViewById(R.id.p8_appcontrol_search_input);
++        mRecyclerView = findViewById(R.id.p8_appcontrol_app_list);
++        mStateContainer = findViewById(R.id.p8_appcontrol_state_container);
++        mLoadingProgress = findViewById(R.id.p8_appcontrol_loading_progress);
++        mEmptyView = findViewById(R.id.p8_appcontrol_empty_view);
++
++        mRecyclerView.setLayoutManager(new LinearLayoutManager(this));
++        mAdapter = new AppAdapter();
++        mRecyclerView.setAdapter(mAdapter);
++
++        if (getIntent() != null) {
++            mSinglePackage = getIntent().getStringExtra(EXTRA_PACKAGE_NAME);
++        }
++        if (isSingleMode()) {
++            mHeaderContainer.setVisibility(View.GONE);
++        } else {
++            mSearchInput.addTextChangedListener(new TextWatcher() {
++                @Override
++                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
++                }
++
++                @Override
++                public void onTextChanged(CharSequence s, int start, int before, int count) {
++                    applyFilter();
++                }
++
++                @Override
++                public void afterTextChanged(Editable s) {
++                }
++            });
++        }
++
++        showLoadingState();
++        loadAppsAndState();
++    }
++
++    @Override
++    protected void onDestroy() {
++        mExecutor.shutdownNow();
++        super.onDestroy();
++    }
++
++    private void setupSystemBars() {
++        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
++        final View root = findViewById(R.id.p8_appcontrol_root);
++        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
++            final Insets bars = insets.getInsets(
++                    WindowInsetsCompat.Type.systemBars()
++                            | WindowInsetsCompat.Type.displayCutout());
++            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
++            return insets;
++        });
++        final boolean night = (getResources().getConfiguration().uiMode
++                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
++        final WindowInsetsControllerCompat controller =
++                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
++        if (controller != null) {
++            controller.setAppearanceLightStatusBars(!night);
++            controller.setAppearanceLightNavigationBars(!night);
++        }
++    }
++
++    private boolean isSingleMode() {
++        return !TextUtils.isEmpty(mSinglePackage);
++    }
++
++    private void showLoadingState() {
++        mStateContainer.setVisibility(View.VISIBLE);
++        mLoadingProgress.setVisibility(View.VISIBLE);
++        mEmptyView.setVisibility(View.GONE);
++        mRecyclerView.setVisibility(View.GONE);
++    }
++
++    private void showEmptyState(int textResId) {
++        mStateContainer.setVisibility(View.VISIBLE);
++        mLoadingProgress.setVisibility(View.GONE);
++        mEmptyView.setText(textResId);
++        mEmptyView.setVisibility(View.VISIBLE);
++        mRecyclerView.setVisibility(View.GONE);
++    }
++
++    private void showListState() {
++        mStateContainer.setVisibility(View.GONE);
++        mRecyclerView.setVisibility(View.VISIBLE);
++    }
++
++    private void loadAppsAndState() {
++        mExecutor.execute(() -> {
++            try {
++                final Set<String> autoStart = readAllowlist(KEY_AUTOSTART_ALLOWLIST);
++                final Set<String> chainStart = readAllowlist(KEY_CHAINSTART_ALLOWLIST);
++                final List<ApplicationInfo> installed = mPackageManager.getInstalledApplications(0);
++                final boolean singleMode = isSingleMode();
++                final List<AppItem> items = new ArrayList<>();
++                for (ApplicationInfo info : installed) {
++                    final String pkg = info.packageName;
++                    if (singleMode && !mSinglePackage.equals(pkg)) {
++                        continue;
++                    }
++                    final boolean thirdParty = isThirdPartyApp(info);
++                    if (!singleMode && !thirdParty) {
++                        continue;
++                    }
++                    final AppItem item = new AppItem();
++                    item.info = info;
++                    item.packageName = pkg;
++                    item.uid = info.uid;
++                    item.isThirdParty = thirdParty;
++                    item.readOnly = !thirdParty;
++                    final CharSequence label = info.loadLabel(mPackageManager);
++                    item.label = label != null ? label.toString() : pkg;
++                    item.autoStart = autoStart.contains(pkg);
++                    item.chainStart = chainStart.contains(pkg);
++                    item.runInBackground = isBackgroundAllowed(item.uid, pkg);
++                    items.add(item);
++                }
++                final Collator collator = Collator.getInstance();
++                Collections.sort(items, (a, b) -> collator.compare(a.label, b.label));
++
++                mMainHandler.post(() -> {
++                    if (isFinishing() || isDestroyed()) {
++                        return;
++                    }
++                    mAutoStartAllowlist.clear();
++                    mAutoStartAllowlist.addAll(autoStart);
++                    mChainStartAllowlist.clear();
++                    mChainStartAllowlist.addAll(chainStart);
++                    mAllApps = items;
++                    mLoaded = true;
++                    applyFilter();
++                });
++            } catch (RuntimeException e) {
++                Log.e(TAG, "Failed to load apps", e);
++                mMainHandler.post(() -> {
++                    if (isFinishing() || isDestroyed()) {
++                        return;
++                    }
++                    mAllApps = new ArrayList<>();
++                    mLoaded = true;
++                    showEmptyState(isSingleMode()
++                            ? R.string.p8_appcontrol_single_app_missing
++                            : R.string.p8_appcontrol_empty_list);
++                });
++            }
++        });
++    }
++
++    private Set<String> readAllowlist(String key) {
++        final String raw = Settings.Secure.getString(
++                getContentResolver(), key);
++        return parseAllowlist(raw);
++    }
++
++    private static Set<String> parseAllowlist(String raw) {
++        final Set<String> result = new HashSet<>();
++        if (TextUtils.isEmpty(raw)) {
++            return result;
++        }
++        for (String token : raw.split(",")) {
++            final String pkg = token.trim();
++            if (!pkg.isEmpty()) {
++                result.add(pkg);
++            }
++        }
++        return result;
++    }
++
++    private static boolean isThirdPartyApp(ApplicationInfo info) {
++        if (info.uid < Process.FIRST_APPLICATION_UID) {
++            return false;
++        }
++        return (info.flags & (ApplicationInfo.FLAG_SYSTEM
++                | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
++    }
++
++    private boolean isBackgroundAllowed(int uid, String packageName) {
++        return isOpAllowed(AppOpsManager.OPSTR_RUN_IN_BACKGROUND, uid, packageName)
++                && isOpAllowed(AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND, uid, packageName);
++    }
++
++    private boolean isOpAllowed(String op, int uid, String packageName) {
++        try {
++            final int mode = mAppOpsManager.checkOpNoThrow(op, uid, packageName);
++            return mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT;
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to check op " + op + " for " + packageName, e);
++            return true;
++        }
++    }
++
++    private boolean setBackgroundAllowed(AppItem item, boolean allowed) {
++        final int oldIn;
++        final int oldAny;
++        try {
++            oldIn = mAppOpsManager.checkOpNoThrow(
++                    AppOpsManager.OPSTR_RUN_IN_BACKGROUND, item.uid, item.packageName);
++            oldAny = mAppOpsManager.checkOpNoThrow(
++                    AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND, item.uid, item.packageName);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to read background modes for " + item.packageName, e);
++            Toast.makeText(this, R.string.p8_appcontrol_update_failed, Toast.LENGTH_SHORT).show();
++            return false;
++        }
++        final int mode = allowed ? AppOpsManager.MODE_ALLOWED : AppOpsManager.MODE_IGNORED;
++        try {
++            mAppOpsManager.setMode(AppOpsManager.OPSTR_RUN_IN_BACKGROUND,
++                    item.uid, item.packageName, mode);
++            mAppOpsManager.setMode(AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND,
++                    item.uid, item.packageName, mode);
++            return true;
++        } catch (RuntimeException e) {
++            try {
++                mAppOpsManager.setMode(AppOpsManager.OPSTR_RUN_IN_BACKGROUND,
++                        item.uid, item.packageName, oldIn);
++                mAppOpsManager.setMode(AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND,
++                        item.uid, item.packageName, oldAny);
++            } catch (RuntimeException rollbackError) {
++                Log.w(TAG, "Failed to roll back background modes for " + item.packageName,
++                        rollbackError);
++            }
++            Log.w(TAG, "Failed to set background mode for " + item.packageName, e);
++            Toast.makeText(this, R.string.p8_appcontrol_update_failed, Toast.LENGTH_SHORT).show();
++            return false;
++        }
++    }
++
++    private boolean updateAllowlist(Set<String> allowlist, String key,
++            String packageName, boolean allow) {
++        final boolean wasPresent = allowlist.contains(packageName);
++        if (allow) {
++            allowlist.add(packageName);
++        } else {
++            allowlist.remove(packageName);
++        }
++        final String value = joinAllowlist(allowlist);
++        try {
++            final boolean ok = Settings.Secure.putString(
++                    getContentResolver(), key, value);
++            if (!ok) {
++                throw new IllegalStateException("Settings.Secure.putString returned false");
++            }
++            return true;
++        } catch (RuntimeException e) {
++            if (wasPresent) {
++                allowlist.add(packageName);
++            } else {
++                allowlist.remove(packageName);
++            }
++            Log.w(TAG, "Failed to update " + key + " for " + packageName, e);
++            Toast.makeText(this, R.string.p8_appcontrol_update_failed, Toast.LENGTH_SHORT).show();
++            return false;
++        }
++    }
++
++    private static String joinAllowlist(Set<String> allowlist) {
++        if (allowlist.isEmpty()) {
++            return "";
++        }
++        final List<String> sorted = new ArrayList<>(allowlist);
++        Collections.sort(sorted);
++        return TextUtils.join(",", sorted);
++    }
++
++    private String getSearchQuery() {
++        if (mSearchInput == null || mSearchInput.getText() == null) {
++            return "";
++        }
++        return mSearchInput.getText().toString().trim().toLowerCase(Locale.ROOT);
++    }
++
++    private static boolean matchesQuery(AppItem item, String query) {
++        return item.label.toLowerCase(Locale.ROOT).contains(query)
++                || item.packageName.toLowerCase(Locale.ROOT).contains(query);
++    }
++
++    private void applyFilter() {
++        if (isSingleMode()) {
++            final List<AppItem> filtered = new ArrayList<>(mAllApps);
++            mAdapter.setItems(filtered);
++            if (!mLoaded) {
++                return;
++            }
++            if (filtered.isEmpty()) {
++                showEmptyState(R.string.p8_appcontrol_single_app_missing);
++            } else {
++                showListState();
++            }
++            return;
++        }
++        final String query = getSearchQuery();
++        final List<AppItem> filtered = new ArrayList<>();
++        for (AppItem item : mAllApps) {
++            if (TextUtils.isEmpty(query) || matchesQuery(item, query)) {
++                filtered.add(item);
++            }
++        }
++        mAdapter.setItems(filtered);
++        if (!mLoaded) {
++            return;
++        }
++        if (filtered.isEmpty()) {
++            showEmptyState(R.string.p8_appcontrol_empty_list);
++        } else {
++            showListState();
++        }
++    }
++
++    private void stopApp(AppItem item) {
++        try {
++            mActivityManager.forceStopPackage(item.packageName);
++            Toast.makeText(this, getString(R.string.p8_appcontrol_stop_done, item.label),
++                    Toast.LENGTH_SHORT).show();
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to force stop " + item.packageName, e);
++            Toast.makeText(this, R.string.p8_appcontrol_stop_failed, Toast.LENGTH_SHORT).show();
++        }
++    }
++
++    private void refreshHolder(AppViewHolder holder) {
++        final int position = holder.getBindingAdapterPosition();
++        if (position != RecyclerView.NO_POSITION) {
++            mAdapter.notifyItemChanged(position);
++        }
++    }
++
++    private static final class AppItem {
++        ApplicationInfo info;
++        String label;
++        String packageName;
++        int uid;
++        boolean isThirdParty;
++        boolean readOnly;
++        boolean autoStart;
++        boolean chainStart;
++        boolean runInBackground;
++        Drawable icon;
++    }
++
++    private final class AppViewHolder extends RecyclerView.ViewHolder {
++        final ImageView icon;
++        final TextView name;
++        final TextView packageName;
++        final MaterialButton stopButton;
++        final TextView readonlyNotice;
++        final View rowAutoStart;
++        final View rowChainStart;
++        final View rowBackground;
++        final MaterialSwitch autoStart;
++        final MaterialSwitch chainStart;
++        final MaterialSwitch background;
++
++        AppViewHolder(@NonNull View itemView) {
++            super(itemView);
++            icon = itemView.findViewById(R.id.p8_appcontrol_app_icon);
++            name = itemView.findViewById(R.id.p8_appcontrol_app_name);
++            packageName = itemView.findViewById(R.id.p8_appcontrol_app_package);
++            stopButton = itemView.findViewById(R.id.p8_appcontrol_stop_button);
++            readonlyNotice = itemView.findViewById(R.id.p8_appcontrol_readonly_notice);
++            rowAutoStart = itemView.findViewById(R.id.p8_appcontrol_row_autostart);
++            rowChainStart = itemView.findViewById(R.id.p8_appcontrol_row_chainstart);
++            rowBackground = itemView.findViewById(R.id.p8_appcontrol_row_background);
++            autoStart = itemView.findViewById(R.id.p8_appcontrol_switch_autostart);
++            chainStart = itemView.findViewById(R.id.p8_appcontrol_switch_chainstart);
++            background = itemView.findViewById(R.id.p8_appcontrol_switch_background);
++        }
++
++        void bind(AppItem item) {
++            if (item.icon == null) {
++                try {
++                    item.icon = item.info.loadIcon(mPackageManager);
++                } catch (RuntimeException e) {
++                    Log.w(TAG, "Failed to load icon for " + item.packageName, e);
++                }
++            }
++            icon.setImageDrawable(item.icon);
++            name.setText(item.label);
++            packageName.setText(item.packageName);
++            readonlyNotice.setVisibility(item.readOnly ? View.VISIBLE : View.GONE);
++
++            final boolean enabled = !item.readOnly;
++
++            bindSwitch(autoStart, rowAutoStart, item.autoStart, enabled, checked -> {
++                final boolean previous = item.autoStart;
++                item.autoStart = checked;
++                if (!updateAllowlist(mAutoStartAllowlist, KEY_AUTOSTART_ALLOWLIST,
++                        item.packageName, checked)) {
++                    item.autoStart = previous;
++                    refreshHolder(AppViewHolder.this);
++                }
++            });
++            bindSwitch(chainStart, rowChainStart, item.chainStart, enabled, checked -> {
++                final boolean previous = item.chainStart;
++                item.chainStart = checked;
++                if (!updateAllowlist(mChainStartAllowlist, KEY_CHAINSTART_ALLOWLIST,
++                        item.packageName, checked)) {
++                    item.chainStart = previous;
++                    refreshHolder(AppViewHolder.this);
++                }
++            });
++            bindSwitch(background, rowBackground, item.runInBackground, enabled, checked -> {
++                final boolean previous = item.runInBackground;
++                item.runInBackground = checked;
++                if (!setBackgroundAllowed(item, checked)) {
++                    item.runInBackground = previous;
++                    refreshHolder(AppViewHolder.this);
++                }
++            });
++
++            stopButton.setOnClickListener(v -> stopApp(item));
++        }
++
++        private void bindSwitch(MaterialSwitch view, View row, boolean checked,
++                boolean enabled, SwitchToggle toggle) {
++            view.setOnCheckedChangeListener(null);
++            view.setChecked(checked);
++            view.setEnabled(enabled);
++            row.setEnabled(enabled);
++            row.setClickable(enabled);
++            row.setOnClickListener(v -> {
++                if (enabled && view.isEnabled()) {
++                    view.toggle();
++                }
++            });
++            view.setOnCheckedChangeListener((buttonView, isChecked) -> {
++                if (!enabled) {
++                    refreshHolder(AppViewHolder.this);
++                    return;
++                }
++                toggle.onChanged(isChecked);
++            });
++        }
++    }
++
++    private interface SwitchToggle {
++        void onChanged(boolean checked);
++    }
++
++    private final class AppAdapter extends RecyclerView.Adapter<AppViewHolder> {
++        private final List<AppItem> mItems = new ArrayList<>();
++
++        void setItems(List<AppItem> items) {
++            mItems.clear();
++            mItems.addAll(items);
++            notifyDataSetChanged();
++        }
++
++        @NonNull
++        @Override
++        public AppViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
++            final View view = LayoutInflater.from(parent.getContext())
++                    .inflate(R.layout.p8_appcontrol_item, parent, false);
++            return new AppViewHolder(view);
++        }
++
++        @Override
++        public void onBindViewHolder(@NonNull AppViewHolder holder, int position) {
++            holder.bind(mItems.get(position));
++        }
++
++        @Override
++        public int getItemCount() {
++            return mItems.size();
++        }
++    }
++}
+diff --git a/PermissionController/src/com/android/permissioncontroller/permission/ui/handheld/ManageStandardPermissionsFragment.java b/PermissionController/src/com/android/permissioncontroller/permission/ui/handheld/ManageStandardPermissionsFragment.java
+index 5bc4c9938..1f2c8ee4b 100644
+--- a/PermissionController/src/com/android/permissioncontroller/permission/ui/handheld/ManageStandardPermissionsFragment.java
++++ b/PermissionController/src/com/android/permissioncontroller/permission/ui/handheld/ManageStandardPermissionsFragment.java
+@@ -35,6 +35,7 @@ import androidx.preference.PreferenceScreen;
+ import com.android.modules.utils.build.SdkLevel;
+ import com.android.permission.flags.Flags;
+ import com.android.permissioncontroller.R;
++import com.android.permissioncontroller.p8.P8AppControlActivity;
+ import com.android.permissioncontroller.permission.data.PermGroupsPackagesUiInfoLiveData;
+ import com.android.permissioncontroller.permission.ui.UnusedAppsFragment;
+ import com.android.permissioncontroller.permission.ui.model.ManageStandardPermissionsViewModel;
+@@ -48,8 +49,6 @@ public final class ManageStandardPermissionsFragment extends ManagePermissionsFr
+     private static final String EXTRA_PREFS_KEY = "extra_prefs_key";
+     private static final String AUTO_REVOKE_KEY = "auto_revoke_key";
+     private static final String P8_BACKGROUND_STARTUP_KEY = "p8_background_startup";
+-    private static final String P8_APP_CONTROL_ACTION = "org.p8.appcontrol.action.SETTINGS";
+-    private static final String P8_APP_CONTROL_PACKAGE = "org.p8.appcontrol";
+     private static final String LOG_TAG = ManageStandardPermissionsFragment.class.getSimpleName();
+     private ManageStandardPermissionsViewModel mViewModel;
+ 
+@@ -191,8 +190,7 @@ public final class ManageStandardPermissionsFragment extends ManagePermissionsFr
+             p8BackgroundStartupPreference.setTitle(R.string.p8_background_startup_title);
+             p8BackgroundStartupPreference.setSummary(R.string.p8_background_startup_summary);
+             p8BackgroundStartupPreference.setOnPreferenceClickListener(preference -> {
+-                final Intent intent = new Intent(P8_APP_CONTROL_ACTION);
+-                intent.setPackage(P8_APP_CONTROL_PACKAGE);
++                final Intent intent = new Intent(getActivity(), P8AppControlActivity.class);
+                 try {
+                     getActivity().startActivity(intent);
+                 } catch (ActivityNotFoundException e) {
+diff --git a/permissions/com.android.permissioncontroller.xml b/permissions/com.android.permissioncontroller.xml
+index 0af3644ff..b77c67218 100644
+--- a/permissions/com.android.permissioncontroller.xml
++++ b/permissions/com.android.permissioncontroller.xml
+@@ -36,5 +36,6 @@
+         <permission name="android.permission.LAUNCH_MULTI_PANE_SETTINGS_DEEP_LINK" />
+         <permission name="android.permission.READ_SYSTEM_GRAMMATICAL_GENDER" />
+         <permission name="android.permission.WATCH_APPOPS" />
++        <permission name="android.permission.FORCE_STOP_PACKAGES" />
+     </privapp-permissions>
+ </permissions>
+-- 
+2.53.0
+

@@ -1,0 +1,3558 @@
+From 601d5244138c4cfa5ba5e1256702239969373b4f Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 19 Dec 2026 06:39:33 +0800
+Subject: [PATCH] p8-build89: embed P8 control UIs in Settings
+
+- Add embedded Material 3 performance profile, per-app refresh rate and
+  render resolution, and Dolby Atmos pages under battery, display and
+  sound settings.
+- Add a SPA app-info Background & Startup preference that opens the
+  PermissionController single-app control screen, and update the legacy
+  fallback controller to target it explicitly.
+- Switch the sound/display entries to the embedded activities and add the
+  Dolby control permission and package query.
+
+Change-Id: I133ccecddab79b04d79fd404a6f779bcaf72ff9e
+---
+ AndroidManifest.xml                           |  20 +
+ res/drawable/p8_display_ic_arrow_back.xml     |  10 +
+ res/drawable/p8_display_ic_search.xml         |  10 +
+ res/drawable/p8_dolby_ic_arrow_back.xml       |  10 +
+ res/drawable/p8_dolby_ic_dolby.xml            |  20 +
+ res/layout/p8_display_activity_control.xml    | 117 +++
+ res/layout/p8_display_item_control.xml        | 186 ++++
+ res/layout/p8_dolby_activity.xml              | 589 ++++++++++++
+ res/values-zh-rCN/p8_display_strings.xml      |  27 +
+ res/values-zh-rCN/p8_dolby_strings.xml        |  44 +
+ res/values-zh-rCN/p8_performance_strings.xml  |  28 +
+ res/values-zh-rCN/strings.xml                 |   3 +
+ res/values/p8_display_strings.xml             |  27 +
+ res/values/p8_display_themes.xml              |   8 +
+ res/values/p8_dolby_strings.xml               |  44 +
+ res/values/p8_dolby_themes.xml                |   8 +
+ res/values/p8_performance_strings.xml         |  28 +
+ res/values/strings.xml                        |   3 +
+ res/xml/display_settings.xml                  |   4 +-
+ res/xml/p8_performance_mode.xml               |  57 ++
+ res/xml/power_usage_summary.xml               |   8 +
+ res/xml/sound_settings.xml                    |   4 +-
+ .../P8AppControlPreferenceController.java     |  10 +-
+ .../settings/p8/P8DisplayControlActivity.java | 894 ++++++++++++++++++
+ .../android/settings/p8/P8DolbyActivity.java  | 504 ++++++++++
+ .../settings/p8/P8DolbyControlClient.java     | 103 ++
+ src/com/android/settings/p8/P8DolbyState.java | 114 +++
+ .../settings/p8/P8PerformanceFragment.java    | 145 +++
+ .../settings/p8/P8PerformanceModeManager.java | 144 +++
+ .../spa/app/appinfo/AppInfoSettings.kt        |   1 +
+ .../spa/app/appinfo/P8AppControlPreference.kt |  63 ++
+ 31 files changed, 3225 insertions(+), 8 deletions(-)
+ create mode 100644 res/drawable/p8_display_ic_arrow_back.xml
+ create mode 100644 res/drawable/p8_display_ic_search.xml
+ create mode 100644 res/drawable/p8_dolby_ic_arrow_back.xml
+ create mode 100644 res/drawable/p8_dolby_ic_dolby.xml
+ create mode 100644 res/layout/p8_display_activity_control.xml
+ create mode 100644 res/layout/p8_display_item_control.xml
+ create mode 100644 res/layout/p8_dolby_activity.xml
+ create mode 100644 res/values-zh-rCN/p8_display_strings.xml
+ create mode 100644 res/values-zh-rCN/p8_dolby_strings.xml
+ create mode 100644 res/values-zh-rCN/p8_performance_strings.xml
+ create mode 100644 res/values/p8_display_strings.xml
+ create mode 100644 res/values/p8_display_themes.xml
+ create mode 100644 res/values/p8_dolby_strings.xml
+ create mode 100644 res/values/p8_dolby_themes.xml
+ create mode 100644 res/values/p8_performance_strings.xml
+ create mode 100644 res/xml/p8_performance_mode.xml
+ create mode 100644 src/com/android/settings/p8/P8DisplayControlActivity.java
+ create mode 100644 src/com/android/settings/p8/P8DolbyActivity.java
+ create mode 100644 src/com/android/settings/p8/P8DolbyControlClient.java
+ create mode 100644 src/com/android/settings/p8/P8DolbyState.java
+ create mode 100644 src/com/android/settings/p8/P8PerformanceFragment.java
+ create mode 100644 src/com/android/settings/p8/P8PerformanceModeManager.java
+ create mode 100644 src/com/android/settings/spa/app/appinfo/P8AppControlPreference.kt
+
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 3b74b931ea9..20182c79fc1 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -65,6 +65,8 @@
+     <uses-permission android:name="android.permission.READ_USER_DICTIONARY"/>
+     <uses-permission android:name="android.permission.WRITE_USER_DICTIONARY"/>
+     <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES"/>
++    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
++    <uses-permission android:name="org.p8.dolby.permission.CONTROL" />
+     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
+     <uses-permission android:name="android.permission.BATTERY_STATS"/>
+     <uses-permission android:name="com.android.launcher.permission.READ_SETTINGS" />
+@@ -149,6 +151,10 @@
+     <uses-permission android:name="android.permission.SATELLITE_COMMUNICATION" />
+     <uses-permission android:name="android.permission.READ_SYSTEM_GRAMMATICAL_GENDER" />
+ 
++    <queries>
++        <package android:name="org.p8.dolby" />
++    </queries>
++
+     <application
+             android:name=".SettingsApplication"
+             android:label="@string/settings_label"
+@@ -172,6 +178,20 @@
+             android:name="android.window.PROPERTY_ACTIVITY_EMBEDDING_SPLITS_ENABLED"
+             android:value="true" />
+ 
++        <!-- Lenovo P8 embedded settings pages -->
++        <activity
++            android:name=".p8.P8DisplayControlActivity"
++            android:exported="false"
++            android:label="@string/p8_display_control_title"
++            android:theme="@style/Theme.P8DisplayControl"
++            android:windowSoftInputMode="adjustResize" />
++
++        <activity
++            android:name=".p8.P8DolbyActivity"
++            android:exported="false"
++            android:label="@string/p8_dolby_app_name"
++            android:theme="@style/Theme.P8Dolby" />
++
+         <!-- Settings -->
+         <activity android:name=".homepage.SettingsHomepageActivity"
+                   android:label="@string/settings_label_launcher"
+diff --git a/res/drawable/p8_display_ic_arrow_back.xml b/res/drawable/p8_display_ic_arrow_back.xml
+new file mode 100644
+index 00000000000..22c5a369082
+--- /dev/null
++++ b/res/drawable/p8_display_ic_arrow_back.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" />
++</vector>
+diff --git a/res/drawable/p8_display_ic_search.xml b/res/drawable/p8_display_ic_search.xml
+new file mode 100644
+index 00000000000..3519a5ca3a4
+--- /dev/null
++++ b/res/drawable/p8_display_ic_search.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M15.5,14h-0.79l-0.28,-0.27C15.41,12.59 16,11.11 16,9.5 16,5.91 13.09,3 9.5,3S3,5.91 3,9.5 5.91,16 9.5,16c1.61,0 3.09,-0.59 4.23,-1.57l0.27,0.28v0.79l5,4.99L20.49,19l-4.99,-5zM9.5,14C7.01,14 5,11.99 5,9.5S7.01,5 9.5,5 14,7.01 14,9.5 11.99,14 9.5,14z" />
++</vector>
+diff --git a/res/drawable/p8_dolby_ic_arrow_back.xml b/res/drawable/p8_dolby_ic_arrow_back.xml
+new file mode 100644
+index 00000000000..22c5a369082
+--- /dev/null
++++ b/res/drawable/p8_dolby_ic_arrow_back.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" />
++</vector>
+diff --git a/res/drawable/p8_dolby_ic_dolby.xml b/res/drawable/p8_dolby_ic_dolby.xml
+new file mode 100644
+index 00000000000..dace269d3c3
+--- /dev/null
++++ b/res/drawable/p8_dolby_ic_dolby.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="48dp"
++    android:height="48dp"
++    android:viewportWidth="48"
++    android:viewportHeight="48">
++    <path
++        android:fillColor="#FF1565C0"
++        android:pathData="M24,24m-24,0a24,24 0,1 1,48 0a24,24 0,1 1,-48 0" />
++    <group
++        android:translateX="12"
++        android:translateY="12">
++        <path
++            android:fillColor="#FFFFFFFF"
++            android:pathData="M3,9v6h4l5,5V4L7,9H3z" />
++        <path
++            android:fillColor="#FFFFFFFF"
++            android:pathData="M16,7.97v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02S17.48,8.7 16,7.97zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77S18.01,4.14 14,3.23z" />
++    </group>
++</vector>
+diff --git a/res/layout/p8_display_activity_control.xml b/res/layout/p8_display_activity_control.xml
+new file mode 100644
+index 00000000000..00ceffadb6c
+--- /dev/null
++++ b/res/layout/p8_display_activity_control.xml
+@@ -0,0 +1,117 @@
++<?xml version="1.0" encoding="utf-8"?>
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:id="@+id/p8_display_root"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:background="?attr/colorSurface"
++    android:orientation="vertical">
++
++    <com.google.android.material.appbar.MaterialToolbar
++        android:id="@+id/p8_display_toolbar"
++        android:layout_width="match_parent"
++        android:layout_height="?attr/actionBarSize"
++        android:background="?attr/colorSurface"
++        app:navigationIcon="@drawable/p8_display_ic_arrow_back"
++        app:navigationIconTint="?attr/colorOnSurface"
++        app:title="@string/p8_display_app_name"
++        app:titleTextColor="?attr/colorOnSurface" />
++
++    <LinearLayout
++        android:id="@+id/p8_display_header_container"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:orientation="vertical">
++
++        <com.google.android.material.textfield.TextInputLayout
++            android:id="@+id/p8_display_search_layout"
++            style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="16dp"
++            android:layout_marginTop="4dp"
++            android:layout_marginEnd="16dp"
++            android:hint="@string/p8_display_search_hint"
++            app:boxCornerRadiusBottomEnd="24dp"
++            app:boxCornerRadiusBottomStart="24dp"
++            app:boxCornerRadiusTopEnd="24dp"
++            app:boxCornerRadiusTopStart="24dp"
++            app:startIconDrawable="@drawable/p8_display_ic_search"
++            app:startIconTint="?attr/colorOnSurfaceVariant">
++
++            <com.google.android.material.textfield.TextInputEditText
++                android:id="@+id/p8_display_search_input"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:imeOptions="actionSearch"
++                android:inputType="text"
++                android:maxLines="1"
++                android:singleLine="true" />
++        </com.google.android.material.textfield.TextInputLayout>
++
++        <com.google.android.material.checkbox.MaterialCheckBox
++            android:id="@+id/p8_display_show_system_apps"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="12dp"
++            android:layout_marginEnd="16dp"
++            android:layout_marginBottom="2dp"
++            android:text="@string/p8_display_show_system_apps" />
++    </LinearLayout>
++
++    <TextView
++        android:id="@+id/p8_display_refresh_mode_banner"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginStart="16dp"
++        android:layout_marginTop="4dp"
++        android:layout_marginEnd="16dp"
++        android:layout_marginBottom="4dp"
++        android:background="?attr/colorSurfaceContainer"
++        android:padding="10dp"
++        android:text="@string/p8_display_refresh_mode_banner_dynamic"
++        android:textAppearance="?attr/textAppearanceBodySmall"
++        android:textColor="?attr/colorOnSurfaceVariant" />
++
++    <FrameLayout
++        android:layout_width="match_parent"
++        android:layout_height="0dp"
++        android:layout_weight="1">
++
++        <androidx.recyclerview.widget.RecyclerView
++            android:id="@+id/p8_display_app_list"
++            android:layout_width="match_parent"
++            android:layout_height="match_parent"
++            android:clipToPadding="false"
++            android:paddingTop="4dp"
++            android:paddingBottom="16dp"
++            android:scrollbars="vertical" />
++
++        <LinearLayout
++            android:id="@+id/p8_display_state_container"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center"
++            android:gravity="center"
++            android:orientation="vertical"
++            android:padding="32dp">
++
++            <ProgressBar
++                android:id="@+id/p8_display_loading_progress"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:indeterminate="true" />
++
++            <TextView
++                android:id="@+id/p8_display_empty_view"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginTop="12dp"
++                android:gravity="center"
++                android:text="@string/p8_display_loading"
++                android:textAppearance="?attr/textAppearanceBodyLarge"
++                android:textColor="?attr/colorOnSurfaceVariant"
++                android:visibility="gone" />
++        </LinearLayout>
++    </FrameLayout>
++</LinearLayout>
+diff --git a/res/layout/p8_display_item_control.xml b/res/layout/p8_display_item_control.xml
+new file mode 100644
+index 00000000000..8bfa06b5bd5
+--- /dev/null
++++ b/res/layout/p8_display_item_control.xml
+@@ -0,0 +1,186 @@
++<?xml version="1.0" encoding="utf-8"?>
++<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    style="@style/Widget.Material3.CardView.Outlined"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:layout_marginStart="16dp"
++    android:layout_marginTop="12dp"
++    android:layout_marginEnd="16dp"
++    app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
++    app:cardCornerRadius="16dp"
++    app:cardElevation="0dp"
++    app:strokeColor="?attr/colorOutlineVariant"
++    app:strokeWidth="1dp">
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:orientation="vertical"
++        android:padding="16dp">
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:gravity="center_vertical"
++            android:orientation="horizontal">
++
++            <ImageView
++                android:id="@+id/p8_display_app_icon"
++                android:layout_width="44dp"
++                android:layout_height="44dp"
++                android:layout_marginEnd="12dp"
++                android:importantForAccessibility="no" />
++
++            <LinearLayout
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:orientation="vertical">
++
++                <TextView
++                    android:id="@+id/p8_display_app_name"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:ellipsize="end"
++                    android:singleLine="true"
++                    android:textAppearance="?attr/textAppearanceTitleMedium"
++                    android:textColor="?attr/colorOnSurface" />
++
++                <TextView
++                    android:id="@+id/p8_display_app_package"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:ellipsize="end"
++                    android:singleLine="true"
++                    android:textAppearance="?attr/textAppearanceBodySmall"
++                    android:textColor="?attr/colorOnSurfaceVariant" />
++            </LinearLayout>
++
++            <com.google.android.material.button.MaterialButton
++                android:id="@+id/p8_display_stop_button"
++                style="@style/Widget.Material3.Button.TonalButton"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="8dp"
++                android:minWidth="0dp"
++                android:minHeight="40dp"
++                android:paddingStart="16dp"
++                android:paddingEnd="16dp"
++                android:text="@string/p8_display_action_stop"
++                android:textAllCaps="false" />
++        </LinearLayout>
++
++        <TextView
++            android:id="@+id/p8_display_readonly_notice"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:background="?attr/colorSurfaceContainer"
++            android:padding="10dp"
++            android:text="@string/p8_display_core_app_no_settings"
++            android:textAppearance="?attr/textAppearanceBodySmall"
++            android:textColor="?attr/colorOnSurfaceVariant"
++            android:visibility="gone" />
++
++        <View
++            android:layout_width="match_parent"
++            android:layout_height="1dp"
++            android:layout_marginTop="12dp"
++            android:background="?attr/colorOutlineVariant" />
++
++        <LinearLayout
++            android:id="@+id/p8_display_row_high_refresh"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="2dp"
++            android:background="?attr/selectableItemBackground"
++            android:clickable="true"
++            android:focusable="true"
++            android:gravity="center_vertical"
++            android:minHeight="56dp"
++            android:orientation="horizontal"
++            android:paddingTop="6dp"
++            android:paddingBottom="6dp">
++
++            <LinearLayout
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:orientation="vertical">
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/p8_display_switch_high_refresh"
++                    android:textAppearance="?attr/textAppearanceBodyLarge"
++                    android:textColor="?attr/colorOnSurface" />
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/p8_display_switch_high_refresh_summary"
++                    android:textAppearance="?attr/textAppearanceBodySmall"
++                    android:textColor="?attr/colorOnSurfaceVariant" />
++            </LinearLayout>
++
++            <com.google.android.material.materialswitch.MaterialSwitch
++                android:id="@+id/p8_display_switch_high_refresh"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="12dp"
++                android:minHeight="48dp" />
++        </LinearLayout>
++
++        <View
++            android:layout_width="match_parent"
++            android:layout_height="1dp"
++            android:layout_marginTop="4dp"
++            android:background="?attr/colorOutlineVariant" />
++
++        <TextView
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:text="@string/p8_display_render_scale_title"
++            android:textAppearance="?attr/textAppearanceTitleSmall"
++            android:textColor="?attr/colorPrimary" />
++
++        <TextView
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="2dp"
++            android:text="@string/p8_display_render_scale_summary"
++            android:textAppearance="?attr/textAppearanceBodySmall"
++            android:textColor="?attr/colorOnSurfaceVariant" />
++
++        <RadioGroup
++            android:id="@+id/p8_display_scale_group"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="4dp"
++            android:orientation="vertical">
++
++            <com.google.android.material.radiobutton.MaterialRadioButton
++                android:id="@+id/p8_display_radio_scale_80"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:minHeight="48dp"
++                android:text="@string/p8_display_scale_80_default" />
++
++            <com.google.android.material.radiobutton.MaterialRadioButton
++                android:id="@+id/p8_display_radio_scale_70"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:minHeight="48dp"
++                android:text="@string/p8_display_scale_70_fast" />
++
++            <com.google.android.material.radiobutton.MaterialRadioButton
++                android:id="@+id/p8_display_radio_scale_100"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:minHeight="48dp"
++                android:text="@string/p8_display_scale_100_native" />
++        </RadioGroup>
++    </LinearLayout>
++</com.google.android.material.card.MaterialCardView>
+diff --git a/res/layout/p8_dolby_activity.xml b/res/layout/p8_dolby_activity.xml
+new file mode 100644
+index 00000000000..4b8bbfe9093
+--- /dev/null
++++ b/res/layout/p8_dolby_activity.xml
+@@ -0,0 +1,589 @@
++<?xml version="1.0" encoding="utf-8"?>
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:id="@+id/p8_dolby_root"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:background="?attr/colorSurface"
++    android:orientation="vertical">
++
++    <com.google.android.material.appbar.MaterialToolbar
++        android:id="@+id/p8_dolby_toolbar"
++        android:layout_width="match_parent"
++        android:layout_height="?attr/actionBarSize"
++        android:background="?attr/colorSurface"
++        app:navigationIcon="@drawable/p8_dolby_ic_arrow_back"
++        app:navigationIconTint="?attr/colorOnSurface"
++        app:title="@string/p8_dolby_app_name"
++        app:titleTextColor="?attr/colorOnSurface" />
++
++    <ScrollView
++        android:layout_width="match_parent"
++        android:layout_height="0dp"
++        android:layout_weight="1"
++        android:clipToPadding="false"
++        android:fillViewport="true"
++        android:scrollbars="vertical">
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:orientation="vertical"
++            android:paddingStart="16dp"
++            android:paddingTop="8dp"
++            android:paddingEnd="16dp"
++            android:paddingBottom="28dp">
++
++            <!-- Master switch -->
++            <com.google.android.material.card.MaterialCardView
++                style="@style/Widget.Material3.CardView.Outlined"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
++                app:cardCornerRadius="16dp"
++                app:cardElevation="0dp"
++                app:strokeColor="?attr/colorOutlineVariant"
++                app:strokeWidth="1dp">
++
++                <LinearLayout
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:orientation="vertical"
++                    android:padding="16dp">
++
++                    <LinearLayout
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:gravity="center_vertical"
++                        android:orientation="horizontal">
++
++                        <ImageView
++                            android:layout_width="44dp"
++                            android:layout_height="44dp"
++                            android:layout_marginEnd="12dp"
++                            android:importantForAccessibility="no"
++                            android:src="@drawable/p8_dolby_ic_dolby" />
++
++                        <LinearLayout
++                            android:layout_width="0dp"
++                            android:layout_height="wrap_content"
++                            android:layout_weight="1"
++                            android:orientation="vertical">
++
++                            <TextView
++                                android:layout_width="match_parent"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_app_name"
++                                android:textAppearance="?attr/textAppearanceTitleMedium"
++                                android:textColor="?attr/colorOnSurface" />
++
++                            <TextView
++                                android:layout_width="match_parent"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_app_subtitle"
++                                android:textAppearance="?attr/textAppearanceBodySmall"
++                                android:textColor="?attr/colorOnSurfaceVariant" />
++                        </LinearLayout>
++                    </LinearLayout>
++
++                    <View
++                        android:layout_width="match_parent"
++                        android:layout_height="1dp"
++                        android:layout_marginTop="12dp"
++                        android:background="?attr/colorOutlineVariant" />
++
++                    <LinearLayout
++                        android:id="@+id/p8_dolby_row_master"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="2dp"
++                        android:background="?attr/selectableItemBackground"
++                        android:clickable="true"
++                        android:focusable="true"
++                        android:gravity="center_vertical"
++                        android:minHeight="56dp"
++                        android:orientation="horizontal"
++                        android:paddingTop="6dp"
++                        android:paddingBottom="6dp">
++
++                        <LinearLayout
++                            android:layout_width="0dp"
++                            android:layout_height="wrap_content"
++                            android:layout_weight="1"
++                            android:orientation="vertical">
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_master_title"
++                                android:textAppearance="?attr/textAppearanceBodyLarge"
++                                android:textColor="?attr/colorOnSurface" />
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_master_summary"
++                                android:textAppearance="?attr/textAppearanceBodySmall"
++                                android:textColor="?attr/colorOnSurfaceVariant" />
++                        </LinearLayout>
++
++                        <com.google.android.material.materialswitch.MaterialSwitch
++                            android:id="@+id/p8_dolby_sw_master"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginStart="12dp"
++                            android:minHeight="48dp" />
++                    </LinearLayout>
++                </LinearLayout>
++            </com.google.android.material.card.MaterialCardView>
++
++            <!-- Sound profile -->
++            <TextView
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="4dp"
++                android:layout_marginTop="20dp"
++                android:layout_marginBottom="8dp"
++                android:text="@string/p8_dolby_section_profile"
++                android:textAppearance="?attr/textAppearanceTitleSmall"
++                android:textColor="?attr/colorPrimary" />
++
++            <com.google.android.material.card.MaterialCardView
++                style="@style/Widget.Material3.CardView.Outlined"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
++                app:cardCornerRadius="16dp"
++                app:cardElevation="0dp"
++                app:strokeColor="?attr/colorOutlineVariant"
++                app:strokeWidth="1dp">
++
++                <RadioGroup
++                    android:id="@+id/p8_dolby_rg_profile"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:orientation="vertical"
++                    android:paddingStart="8dp"
++                    android:paddingTop="4dp"
++                    android:paddingEnd="8dp"
++                    android:paddingBottom="4dp">
++
++                    <com.google.android.material.radiobutton.MaterialRadioButton
++                        android:id="@+id/p8_dolby_rb_profile_0"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:minHeight="48dp"
++                        android:text="@string/p8_dolby_profile_dynamic"
++                        android:textAppearance="?attr/textAppearanceBodyLarge"
++                        android:textColor="?attr/colorOnSurface" />
++
++                    <com.google.android.material.radiobutton.MaterialRadioButton
++                        android:id="@+id/p8_dolby_rb_profile_1"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:minHeight="48dp"
++                        android:text="@string/p8_dolby_profile_movie"
++                        android:textAppearance="?attr/textAppearanceBodyLarge"
++                        android:textColor="?attr/colorOnSurface" />
++
++                    <com.google.android.material.radiobutton.MaterialRadioButton
++                        android:id="@+id/p8_dolby_rb_profile_2"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:minHeight="48dp"
++                        android:text="@string/p8_dolby_profile_music"
++                        android:textAppearance="?attr/textAppearanceBodyLarge"
++                        android:textColor="?attr/colorOnSurface" />
++
++                    <com.google.android.material.radiobutton.MaterialRadioButton
++                        android:id="@+id/p8_dolby_rb_profile_3"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:minHeight="48dp"
++                        android:text="@string/p8_dolby_profile_custom"
++                        android:textAppearance="?attr/textAppearanceBodyLarge"
++                        android:textColor="?attr/colorOnSurface" />
++
++                    <com.google.android.material.radiobutton.MaterialRadioButton
++                        android:id="@+id/p8_dolby_rb_profile_4"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:minHeight="48dp"
++                        android:text="@string/p8_dolby_profile_game"
++                        android:textAppearance="?attr/textAppearanceBodyLarge"
++                        android:textColor="?attr/colorOnSurface" />
++                </RadioGroup>
++            </com.google.android.material.card.MaterialCardView>
++
++            <!-- Sound enhancements -->
++            <TextView
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="4dp"
++                android:layout_marginTop="20dp"
++                android:layout_marginBottom="8dp"
++                android:text="@string/p8_dolby_section_enhance"
++                android:textAppearance="?attr/textAppearanceTitleSmall"
++                android:textColor="?attr/colorPrimary" />
++
++            <com.google.android.material.card.MaterialCardView
++                style="@style/Widget.Material3.CardView.Outlined"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
++                app:cardCornerRadius="16dp"
++                app:cardElevation="0dp"
++                app:strokeColor="?attr/colorOutlineVariant"
++                app:strokeWidth="1dp">
++
++                <LinearLayout
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:orientation="vertical"
++                    android:paddingStart="16dp"
++                    android:paddingTop="4dp"
++                    android:paddingEnd="16dp"
++                    android:paddingBottom="8dp">
++
++                    <LinearLayout
++                        android:id="@+id/p8_dolby_row_dialog"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:background="?attr/selectableItemBackground"
++                        android:clickable="true"
++                        android:focusable="true"
++                        android:gravity="center_vertical"
++                        android:minHeight="56dp"
++                        android:orientation="horizontal"
++                        android:paddingTop="6dp"
++                        android:paddingBottom="6dp">
++
++                        <LinearLayout
++                            android:layout_width="0dp"
++                            android:layout_height="wrap_content"
++                            android:layout_weight="1"
++                            android:orientation="vertical">
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_dialog_title"
++                                android:textAppearance="?attr/textAppearanceBodyLarge"
++                                android:textColor="?attr/colorOnSurface" />
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_dialog_summary"
++                                android:textAppearance="?attr/textAppearanceBodySmall"
++                                android:textColor="?attr/colorOnSurfaceVariant" />
++                        </LinearLayout>
++
++                        <com.google.android.material.materialswitch.MaterialSwitch
++                            android:id="@+id/p8_dolby_sw_dialog"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginStart="12dp"
++                            android:minHeight="48dp" />
++                    </LinearLayout>
++
++                    <LinearLayout
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:gravity="center_vertical"
++                        android:orientation="horizontal"
++                        android:paddingTop="4dp">
++
++                        <TextView
++                            android:layout_width="0dp"
++                            android:layout_height="wrap_content"
++                            android:layout_weight="1"
++                            android:text="@string/p8_dolby_dialog_amount"
++                            android:textAppearance="?attr/textAppearanceBodyMedium"
++                            android:textColor="?attr/colorOnSurfaceVariant" />
++
++                        <TextView
++                            android:id="@+id/p8_dolby_tv_dialog_amount"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:gravity="end"
++                            android:minWidth="32dp"
++                            android:textAppearance="?attr/textAppearanceBodyMedium"
++                            android:textColor="?attr/colorOnSurface" />
++                    </LinearLayout>
++
++                    <com.google.android.material.slider.Slider
++                        android:id="@+id/p8_dolby_sb_dialog_amount"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content" />
++
++                    <View
++                        android:layout_width="match_parent"
++                        android:layout_height="1dp"
++                        android:layout_marginTop="4dp"
++                        android:background="?attr/colorOutlineVariant" />
++
++                    <LinearLayout
++                        android:id="@+id/p8_dolby_row_bass"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:background="?attr/selectableItemBackground"
++                        android:clickable="true"
++                        android:focusable="true"
++                        android:gravity="center_vertical"
++                        android:minHeight="56dp"
++                        android:orientation="horizontal"
++                        android:paddingTop="6dp"
++                        android:paddingBottom="6dp">
++
++                        <LinearLayout
++                            android:layout_width="0dp"
++                            android:layout_height="wrap_content"
++                            android:layout_weight="1"
++                            android:orientation="vertical">
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_bass_title"
++                                android:textAppearance="?attr/textAppearanceBodyLarge"
++                                android:textColor="?attr/colorOnSurface" />
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_bass_summary"
++                                android:textAppearance="?attr/textAppearanceBodySmall"
++                                android:textColor="?attr/colorOnSurfaceVariant" />
++                        </LinearLayout>
++
++                        <com.google.android.material.materialswitch.MaterialSwitch
++                            android:id="@+id/p8_dolby_sw_bass"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginStart="12dp"
++                            android:minHeight="48dp" />
++                    </LinearLayout>
++
++                    <View
++                        android:layout_width="match_parent"
++                        android:layout_height="1dp"
++                        android:background="?attr/colorOutlineVariant" />
++
++                    <LinearLayout
++                        android:id="@+id/p8_dolby_row_surround"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:background="?attr/selectableItemBackground"
++                        android:clickable="true"
++                        android:focusable="true"
++                        android:gravity="center_vertical"
++                        android:minHeight="56dp"
++                        android:orientation="horizontal"
++                        android:paddingTop="6dp"
++                        android:paddingBottom="6dp">
++
++                        <LinearLayout
++                            android:layout_width="0dp"
++                            android:layout_height="wrap_content"
++                            android:layout_weight="1"
++                            android:orientation="vertical">
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_surround_title"
++                                android:textAppearance="?attr/textAppearanceBodyLarge"
++                                android:textColor="?attr/colorOnSurface" />
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_surround_summary"
++                                android:textAppearance="?attr/textAppearanceBodySmall"
++                                android:textColor="?attr/colorOnSurfaceVariant" />
++                        </LinearLayout>
++
++                        <com.google.android.material.materialswitch.MaterialSwitch
++                            android:id="@+id/p8_dolby_sw_surround"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginStart="12dp"
++                            android:minHeight="48dp" />
++                    </LinearLayout>
++
++                    <View
++                        android:layout_width="match_parent"
++                        android:layout_height="1dp"
++                        android:background="?attr/colorOutlineVariant" />
++
++                    <LinearLayout
++                        android:id="@+id/p8_dolby_row_leveler"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:background="?attr/selectableItemBackground"
++                        android:clickable="true"
++                        android:focusable="true"
++                        android:gravity="center_vertical"
++                        android:minHeight="56dp"
++                        android:orientation="horizontal"
++                        android:paddingTop="6dp"
++                        android:paddingBottom="6dp">
++
++                        <LinearLayout
++                            android:layout_width="0dp"
++                            android:layout_height="wrap_content"
++                            android:layout_weight="1"
++                            android:orientation="vertical">
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_leveler_title"
++                                android:textAppearance="?attr/textAppearanceBodyLarge"
++                                android:textColor="?attr/colorOnSurface" />
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_leveler_summary"
++                                android:textAppearance="?attr/textAppearanceBodySmall"
++                                android:textColor="?attr/colorOnSurfaceVariant" />
++                        </LinearLayout>
++
++                        <com.google.android.material.materialswitch.MaterialSwitch
++                            android:id="@+id/p8_dolby_sw_leveler"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginStart="12dp"
++                            android:minHeight="48dp" />
++                    </LinearLayout>
++                </LinearLayout>
++            </com.google.android.material.card.MaterialCardView>
++
++            <!-- Graphic equalizer -->
++            <TextView
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="4dp"
++                android:layout_marginTop="20dp"
++                android:layout_marginBottom="8dp"
++                android:text="@string/p8_dolby_section_eq"
++                android:textAppearance="?attr/textAppearanceTitleSmall"
++                android:textColor="?attr/colorPrimary" />
++
++            <com.google.android.material.card.MaterialCardView
++                style="@style/Widget.Material3.CardView.Outlined"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
++                app:cardCornerRadius="16dp"
++                app:cardElevation="0dp"
++                app:strokeColor="?attr/colorOutlineVariant"
++                app:strokeWidth="1dp">
++
++                <LinearLayout
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:orientation="vertical"
++                    android:paddingStart="16dp"
++                    android:paddingTop="4dp"
++                    android:paddingEnd="16dp"
++                    android:paddingBottom="16dp">
++
++                    <LinearLayout
++                        android:id="@+id/p8_dolby_row_geq"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:background="?attr/selectableItemBackground"
++                        android:clickable="true"
++                        android:focusable="true"
++                        android:gravity="center_vertical"
++                        android:minHeight="56dp"
++                        android:orientation="horizontal"
++                        android:paddingTop="6dp"
++                        android:paddingBottom="6dp">
++
++                        <LinearLayout
++                            android:layout_width="0dp"
++                            android:layout_height="wrap_content"
++                            android:layout_weight="1"
++                            android:orientation="vertical">
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_geq_title"
++                                android:textAppearance="?attr/textAppearanceBodyLarge"
++                                android:textColor="?attr/colorOnSurface" />
++
++                            <TextView
++                                android:layout_width="wrap_content"
++                                android:layout_height="wrap_content"
++                                android:text="@string/p8_dolby_geq_summary"
++                                android:textAppearance="?attr/textAppearanceBodySmall"
++                                android:textColor="?attr/colorOnSurfaceVariant" />
++                        </LinearLayout>
++
++                        <com.google.android.material.materialswitch.MaterialSwitch
++                            android:id="@+id/p8_dolby_sw_geq"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginStart="12dp"
++                            android:minHeight="48dp" />
++                    </LinearLayout>
++
++                    <com.google.android.material.textfield.TextInputLayout
++                        android:id="@+id/p8_dolby_geq_preset_layout"
++                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="4dp"
++                        android:hint="@string/p8_dolby_geq_preset_label">
++
++                        <com.google.android.material.textfield.MaterialAutoCompleteTextView
++                            android:id="@+id/p8_dolby_sp_geq_preset"
++                            android:layout_width="match_parent"
++                            android:layout_height="wrap_content"
++                            android:importantForAutofill="no"
++                            android:inputType="none" />
++                    </com.google.android.material.textfield.TextInputLayout>
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="8dp"
++                        android:layout_marginBottom="4dp"
++                        android:text="@string/p8_dolby_geq_hint"
++                        android:textAppearance="?attr/textAppearanceBodySmall"
++                        android:textColor="?attr/colorOnSurfaceVariant" />
++
++                    <LinearLayout
++                        android:id="@+id/p8_dolby_ll_geq_bands"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:orientation="vertical" />
++
++                    <com.google.android.material.button.MaterialButton
++                        android:id="@+id/p8_dolby_btn_reset"
++                        style="@style/Widget.Material3.Button.TonalButton"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="12dp"
++                        android:text="@string/p8_dolby_reset"
++                        android:textAllCaps="false" />
++                </LinearLayout>
++            </com.google.android.material.card.MaterialCardView>
++
++            <TextView
++                android:id="@+id/p8_dolby_tv_status"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="4dp"
++                android:layout_marginTop="12dp"
++                android:layout_marginEnd="4dp"
++                android:textAppearance="?attr/textAppearanceBodySmall"
++                android:textColor="?attr/colorOnSurfaceVariant" />
++        </LinearLayout>
++    </ScrollView>
++</LinearLayout>
+diff --git a/res/values-zh-rCN/p8_display_strings.xml b/res/values-zh-rCN/p8_display_strings.xml
+new file mode 100644
+index 00000000000..f167b38564b
+--- /dev/null
++++ b/res/values-zh-rCN/p8_display_strings.xml
+@@ -0,0 +1,27 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="p8_display_app_name">显示性能</string>
++    <string name="p8_display_back">返回</string>
++    <string name="p8_display_search_hint">搜索应用名称或包名</string>
++    <string name="p8_display_show_system_apps">显示系统应用</string>
++    <string name="p8_display_loading">正在加载应用…</string>
++    <string name="p8_display_empty_list">没有可管理的第三方应用</string>
++    <string name="p8_display_empty_list_all">没有可管理的应用</string>
++    <string name="p8_display_single_app_missing">未找到该应用</string>
++    <string name="p8_display_switch_high_refresh">90 Hz 高刷</string>
++    <string name="p8_display_switch_high_refresh_summary">允许该应用使用 90 Hz 刷新率</string>
++    <string name="p8_display_refresh_mode_banner_dynamic">当前为动态刷新率：白名单内应用触摸时升到 90 Hz、静止后降回 60 Hz；其他应用保持 60 Hz。</string>
++    <string name="p8_display_refresh_mode_banner_locked_90">动态刷新率已关闭：当前所有应用固定 90 Hz，应用 90 Hz 高刷白名单暂不生效。</string>
++    <string name="p8_display_refresh_mode_banner_high_off">流畅画面已关闭：当前全局固定 60 Hz，应用 90 Hz 高刷白名单暂不生效。</string>
++    <string name="p8_display_render_scale_title">渲染分辨率</string>
++    <string name="p8_display_render_scale_summary">修改后需停止并重启该应用生效</string>
++    <string name="p8_display_scale_80_default">80% 默认</string>
++    <string name="p8_display_scale_70_fast">70% 极速</string>
++    <string name="p8_display_scale_100_native">100% 原生</string>
++    <string name="p8_display_scale_restart_hint">停止并重启该应用后生效</string>
++    <string name="p8_display_core_app_no_settings">该应用不受显示策略管理</string>
++    <string name="p8_display_action_stop">停止</string>
++    <string name="p8_display_stop_done">已停止 %1$s</string>
++    <string name="p8_display_stop_failed">停止应用失败</string>
++    <string name="p8_display_update_failed">保存设置失败</string>
++</resources>
+diff --git a/res/values-zh-rCN/p8_dolby_strings.xml b/res/values-zh-rCN/p8_dolby_strings.xml
+new file mode 100644
+index 00000000000..735cc264e96
+--- /dev/null
++++ b/res/values-zh-rCN/p8_dolby_strings.xml
+@@ -0,0 +1,44 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="p8_dolby_app_name">杜比全景声</string>
++    <string name="p8_dolby_app_subtitle">联想 P8 原厂调音 · DAX3 引擎</string>
++    <string name="p8_dolby_master_title">启用杜比音效</string>
++    <string name="p8_dolby_master_summary">关闭后音乐输出将旁路杜比处理。</string>
++
++    <string name="p8_dolby_section_profile">音效模式</string>
++    <string name="p8_dolby_profile_dynamic">动态</string>
++    <string name="p8_dolby_profile_movie">电影</string>
++    <string name="p8_dolby_profile_music">音乐</string>
++    <string name="p8_dolby_profile_game">游戏</string>
++    <string name="p8_dolby_profile_custom">自定义</string>
++
++    <string name="p8_dolby_section_enhance">音效增强</string>
++    <string name="p8_dolby_dialog_title">对话增强</string>
++    <string name="p8_dolby_dialog_amount">增强强度</string>
++    <string name="p8_dolby_bass_title">低音增强</string>
++    <string name="p8_dolby_surround_title">环绕虚拟器</string>
++    <string name="p8_dolby_leveler_title">音量均衡</string>
++
++    <string name="p8_dolby_section_eq">图形均衡器</string>
++    <string name="p8_dolby_geq_title">启用图形均衡器</string>
++    <string name="p8_dolby_geq_hint">拖动任一频段会自动切换到「自定义」预设；增益范围 ±12 dB。</string>
++    <string name="p8_dolby_reset">恢复默认</string>
++
++    <string name="p8_dolby_status_connected">已连接杜比 DAX3 引擎。</string>
++    <string name="p8_dolby_status_failed">无法连接杜比引擎，请确认 vendor.dolby.hardware.dms@1.0-service 正在运行。</string>
++    <string name="p8_dolby_status_connecting">正在连接杜比引擎…</string>
++
++    <string name="p8_dolby_back">返回</string>
++    <string name="p8_dolby_dialog_summary">提升人声与对白清晰度</string>
++    <string name="p8_dolby_bass_summary">增强低频量感</string>
++    <string name="p8_dolby_surround_summary">扩展声场宽度</string>
++    <string name="p8_dolby_leveler_summary">平衡不同内容的音量</string>
++    <string name="p8_dolby_geq_summary">调整 20 段频段增益</string>
++    <string name="p8_dolby_geq_preset_label">均衡器预设</string>
++
++    <string name="p8_dolby_geq_preset_flat">平直</string>
++    <string name="p8_dolby_geq_preset_bass">低音增强</string>
++    <string name="p8_dolby_geq_preset_vocal">人声</string>
++    <string name="p8_dolby_geq_preset_rock">摇滚</string>
++    <string name="p8_dolby_geq_preset_custom">自定义</string>
++</resources>
+diff --git a/res/values-zh-rCN/p8_performance_strings.xml b/res/values-zh-rCN/p8_performance_strings.xml
+new file mode 100644
+index 00000000000..91f3b41067c
+--- /dev/null
++++ b/res/values-zh-rCN/p8_performance_strings.xml
+@@ -0,0 +1,28 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     Copyright (C) 2026 The LineageOS Project
++
++     Licensed under the Apache License, Version 2.0 (the "License");
++     you may not use this file except in compliance with the License.
++     You may obtain a copy of the License at
++
++          http://www.apache.org/licenses/LICENSE-2.0
++
++     Unless required by applicable law or agreed to in writing, software
++     distributed under the License is distributed on an "AS IS" BASIS,
++     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++     See the License for the specific language governing permissions and
++     limitations under the License.
++-->
++<resources>
++    <string name="p8_perf_title">性能配置文件</string>
++    <string name="p8_perf_intro">选择系统性能配置文件。高性能模式会提升 CPU 和 GPU 性能；省电模式会限制性能以延长续航。</string>
++    <string name="p8_perf_balanced_title">均衡</string>
++    <string name="p8_perf_balanced_summary">默认模式，在性能与续航之间取得平衡</string>
++    <string name="p8_perf_performance_title">高性能</string>
++    <string name="p8_perf_performance_summary">优先提供最高性能，息屏后自动回落</string>
++    <string name="p8_perf_power_save_title">省电</string>
++    <string name="p8_perf_power_save_summary">限制性能以节省电量</string>
++    <string name="p8_perf_footer">高性能模式会在屏幕关闭后暂停，亮屏后恢复。该设置也会与快捷设置磁贴保持同步。</string>
++    <string name="p8_perf_apply_failed">无法应用性能配置文件</string>
++</resources>
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index 3c715cc099b..ee8c91dcd34 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -5557,4 +5557,7 @@
+     <string name="p8_display_control_title">应用刷新率与分辨率</string>
+     <string name="p8_display_control_summary" formatted="false">为应用单独设置 90 Hz 高刷与 80% / 70% / 100% 渲染分辨率</string>
+     <string name="keywords_p8_display_control">90Hz, 高刷, 刷新率, 分辨率, 渲染, 显示性能</string>
++    <string name="p8_performance_profile_title">性能配置文件</string>
++    <string name="p8_performance_profile_summary">省电 / 均衡 / 高性能；默认均衡，高性能在息屏后自动回落</string>
++    <string name="keywords_p8_performance_profile">性能配置文件, 性能模式, 省电, 均衡, 高性能, CPU, GPU</string>
+ </resources>
+diff --git a/res/values/p8_display_strings.xml b/res/values/p8_display_strings.xml
+new file mode 100644
+index 00000000000..d50e90cbce6
+--- /dev/null
++++ b/res/values/p8_display_strings.xml
+@@ -0,0 +1,27 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="p8_display_app_name">Display Performance</string>
++    <string name="p8_display_back">Back</string>
++    <string name="p8_display_search_hint">Search app name or package</string>
++    <string name="p8_display_show_system_apps">Show system apps</string>
++    <string name="p8_display_loading">Loading apps…</string>
++    <string name="p8_display_empty_list">No third-party apps to manage</string>
++    <string name="p8_display_empty_list_all">No apps to manage</string>
++    <string name="p8_display_single_app_missing">App not found</string>
++    <string name="p8_display_switch_high_refresh">90 Hz high refresh</string>
++    <string name="p8_display_switch_high_refresh_summary">Allow the app to use the 90 Hz refresh rate</string>
++    <string name="p8_display_refresh_mode_banner_dynamic">Dynamic refresh rate is on: allowlisted apps switch to 90 Hz on touch and drop back to 60 Hz when idle; other apps stay at 60 Hz.</string>
++    <string name="p8_display_refresh_mode_banner_locked_90">Dynamic refresh rate is off: the display is locked at 90 Hz for all apps, so the per-app 90 Hz allowlist is inactive.</string>
++    <string name="p8_display_refresh_mode_banner_high_off">Smooth display is off: the display is fixed at 60 Hz, so the per-app 90 Hz allowlist is inactive.</string>
++    <string name="p8_display_render_scale_title">Render resolution</string>
++    <string name="p8_display_render_scale_summary">Changes take effect after stopping and restarting the app</string>
++    <string name="p8_display_scale_80_default">80% Default</string>
++    <string name="p8_display_scale_70_fast">70% Fast</string>
++    <string name="p8_display_scale_100_native">100% Native</string>
++    <string name="p8_display_scale_restart_hint">Stop and restart the app to take effect</string>
++    <string name="p8_display_core_app_no_settings">This app is not managed by display policy</string>
++    <string name="p8_display_action_stop">Stop</string>
++    <string name="p8_display_stop_done">Stopped %1$s</string>
++    <string name="p8_display_stop_failed">Failed to stop app</string>
++    <string name="p8_display_update_failed">Failed to save setting</string>
++</resources>
+diff --git a/res/values/p8_display_themes.xml b/res/values/p8_display_themes.xml
+new file mode 100644
+index 00000000000..343c01720cc
+--- /dev/null
++++ b/res/values/p8_display_themes.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <style name="Theme.P8DisplayControl" parent="Theme.Material3.DayNight.NoActionBar">
++        <item name="android:windowBackground">?attr/colorSurface</item>
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++    </style>
++</resources>
+diff --git a/res/values/p8_dolby_strings.xml b/res/values/p8_dolby_strings.xml
+new file mode 100644
+index 00000000000..2caa6149c80
+--- /dev/null
++++ b/res/values/p8_dolby_strings.xml
+@@ -0,0 +1,44 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="p8_dolby_app_name">Dolby Atmos</string>
++    <string name="p8_dolby_app_subtitle">Lenovo P8 stock tuning · DAX3 engine</string>
++    <string name="p8_dolby_master_title">Enable Dolby audio</string>
++    <string name="p8_dolby_master_summary">When off, audio output bypasses Dolby processing.</string>
++
++    <string name="p8_dolby_section_profile">Sound profile</string>
++    <string name="p8_dolby_profile_dynamic">Dynamic</string>
++    <string name="p8_dolby_profile_movie">Movie</string>
++    <string name="p8_dolby_profile_music">Music</string>
++    <string name="p8_dolby_profile_game">Game</string>
++    <string name="p8_dolby_profile_custom">Custom</string>
++
++    <string name="p8_dolby_section_enhance">Sound enhancements</string>
++    <string name="p8_dolby_dialog_title">Dialog enhancer</string>
++    <string name="p8_dolby_dialog_amount">Enhancement strength</string>
++    <string name="p8_dolby_bass_title">Bass booster</string>
++    <string name="p8_dolby_surround_title">Surround virtualizer</string>
++    <string name="p8_dolby_leveler_title">Volume leveler</string>
++
++    <string name="p8_dolby_section_eq">Graphic equalizer</string>
++    <string name="p8_dolby_geq_title">Enable graphic equalizer</string>
++    <string name="p8_dolby_geq_hint">Dragging any band switches to the Custom preset; gain range is ±12 dB.</string>
++    <string name="p8_dolby_reset">Reset to defaults</string>
++
++    <string name="p8_dolby_status_connected">Connected to the Dolby DAX3 engine.</string>
++    <string name="p8_dolby_status_failed">Unable to connect to the Dolby engine. Make sure vendor.dolby.hardware.dms@1.0-service is running.</string>
++    <string name="p8_dolby_status_connecting">Connecting to the Dolby engine…</string>
++
++    <string name="p8_dolby_back">Back</string>
++    <string name="p8_dolby_dialog_summary">Improve voice and dialog clarity</string>
++    <string name="p8_dolby_bass_summary">Enhance low-frequency weight</string>
++    <string name="p8_dolby_surround_summary">Widen the sound stage</string>
++    <string name="p8_dolby_leveler_summary">Balance loudness across content</string>
++    <string name="p8_dolby_geq_summary">Adjust gain across 20 frequency bands</string>
++    <string name="p8_dolby_geq_preset_label">Equalizer preset</string>
++
++    <string name="p8_dolby_geq_preset_flat">Flat</string>
++    <string name="p8_dolby_geq_preset_bass">Bass boost</string>
++    <string name="p8_dolby_geq_preset_vocal">Vocal</string>
++    <string name="p8_dolby_geq_preset_rock">Rock</string>
++    <string name="p8_dolby_geq_preset_custom">Custom</string>
++</resources>
+diff --git a/res/values/p8_dolby_themes.xml b/res/values/p8_dolby_themes.xml
+new file mode 100644
+index 00000000000..3aa8a4d45c6
+--- /dev/null
++++ b/res/values/p8_dolby_themes.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <style name="Theme.P8Dolby" parent="Theme.Material3.DayNight.NoActionBar">
++        <item name="android:windowBackground">?attr/colorSurface</item>
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++    </style>
++</resources>
+diff --git a/res/values/p8_performance_strings.xml b/res/values/p8_performance_strings.xml
+new file mode 100644
+index 00000000000..39794f51765
+--- /dev/null
++++ b/res/values/p8_performance_strings.xml
+@@ -0,0 +1,28 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     Copyright (C) 2026 The LineageOS Project
++
++     Licensed under the Apache License, Version 2.0 (the "License");
++     you may not use this file except in compliance with the License.
++     You may obtain a copy of the License at
++
++          http://www.apache.org/licenses/LICENSE-2.0
++
++     Unless required by applicable law or agreed to in writing, software
++     distributed under the License is distributed on an "AS IS" BASIS,
++     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++     See the License for the specific language governing permissions and
++     limitations under the License.
++-->
++<resources>
++    <string name="p8_perf_title">Performance profile</string>
++    <string name="p8_perf_intro">Choose a system performance profile. High performance boosts CPU and GPU performance; Power save limits performance to extend battery life.</string>
++    <string name="p8_perf_balanced_title">Balanced</string>
++    <string name="p8_perf_balanced_summary">Default mode that balances performance and battery life</string>
++    <string name="p8_perf_performance_title">High performance</string>
++    <string name="p8_perf_performance_summary">Prioritizes maximum performance; pauses when the screen turns off</string>
++    <string name="p8_perf_power_save_title">Power save</string>
++    <string name="p8_perf_power_save_summary">Limits performance to save battery</string>
++    <string name="p8_perf_footer">High performance pauses when the screen is off and resumes when it turns back on. This setting is also synced with the Quick Settings tile.</string>
++    <string name="p8_perf_apply_failed">Unable to apply performance profile</string>
++</resources>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 253efe78703..7b27dc10d64 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -13941,4 +13941,7 @@
+     <string name="p8_display_control_title">Per-app refresh rate &amp; resolution</string>
+     <string name="p8_display_control_summary" formatted="false">Set 90 Hz refresh rate and 80% / 70% / 100% render resolution per app</string>
+     <string name="keywords_p8_display_control">90Hz, refresh rate, resolution, rendering, display performance</string>
++    <string name="p8_performance_profile_title">Performance profile</string>
++    <string name="p8_performance_profile_summary">Power save / Balanced / High performance; balanced by default, high performance pauses when the screen turns off</string>
++    <string name="keywords_p8_performance_profile">performance profile, power save, balanced, high performance, CPU, GPU</string>
+ </resources>
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index 3f30939fb60..1fb789f1206 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -202,8 +202,8 @@
+             settings:keywords="@string/keywords_p8_display_control">
+             <intent
+                 android:action="org.p8.display.action.SETTINGS"
+-                android:targetPackage="org.p8.display"
+-                android:targetClass="org.p8.display.DisplayControlActivity" />
++                android:targetPackage="com.android.settings"
++                android:targetClass="com.android.settings.p8.P8DisplayControlActivity" />
+         </Preference>
+ 
+         <SwitchPreferenceCompat
+diff --git a/res/xml/p8_performance_mode.xml b/res/xml/p8_performance_mode.xml
+new file mode 100644
+index 00000000000..ce7457e3ff3
+--- /dev/null
++++ b/res/xml/p8_performance_mode.xml
+@@ -0,0 +1,57 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     Copyright (C) 2026 The LineageOS Project
++
++     Licensed under the Apache License, Version 2.0 (the "License");
++     you may not use this file except in compliance with the License.
++     You may obtain a copy of the License at
++
++          http://www.apache.org/licenses/LICENSE-2.0
++
++     Unless required by applicable law or agreed to in writing, software
++     distributed under the License is distributed on an "AS IS" BASIS,
++     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++     See the License for the specific language governing permissions and
++     limitations under the License.
++-->
++
++<PreferenceScreen
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:settings="http://schemas.android.com/apk/res-auto"
++    android:title="@string/p8_perf_title"
++    settings:searchable="false">
++
++    <com.android.settingslib.widget.TopIntroPreference
++        android:key="p8_perf_intro"
++        android:title="@string/p8_perf_intro"
++        android:selectable="false"
++        settings:searchable="false" />
++
++    <!-- Items in a list should not be searchable. -->
++    <com.android.settingslib.widget.SelectorWithWidgetPreference
++        android:key="p8_perf_balanced"
++        android:title="@string/p8_perf_balanced_title"
++        android:summary="@string/p8_perf_balanced_summary"
++        android:persistent="false"
++        settings:searchable="false" />
++
++    <com.android.settingslib.widget.SelectorWithWidgetPreference
++        android:key="p8_perf_performance"
++        android:title="@string/p8_perf_performance_title"
++        android:summary="@string/p8_perf_performance_summary"
++        android:persistent="false"
++        settings:searchable="false" />
++
++    <com.android.settingslib.widget.SelectorWithWidgetPreference
++        android:key="p8_perf_power_save"
++        android:title="@string/p8_perf_power_save_title"
++        android:summary="@string/p8_perf_power_save_summary"
++        android:persistent="false"
++        settings:searchable="false" />
++
++    <com.android.settingslib.widget.FooterPreference
++        android:key="p8_perf_footer"
++        android:title="@string/p8_perf_footer"
++        android:selectable="false"
++        settings:searchable="false" />
++</PreferenceScreen>
+diff --git a/res/xml/power_usage_summary.xml b/res/xml/power_usage_summary.xml
+index bf033cd6c44..49192eb6984 100644
+--- a/res/xml/power_usage_summary.xml
++++ b/res/xml/power_usage_summary.xml
+@@ -57,6 +57,14 @@
+         settings:keywords="@string/keywords_battery_saver"
+         settings:controller="com.android.settings.fuelgauge.BatterySaverController" />
+ 
++    <!-- Lenovo P8: system performance profile selector -->
++    <Preference
++        android:key="p8_performance_profile"
++        android:fragment="com.android.settings.p8.P8PerformanceFragment"
++        android:title="@string/p8_performance_profile_title"
++        android:summary="@string/p8_performance_profile_summary"
++        settings:keywords="@string/keywords_p8_performance_profile" />
++
+     <Preference
+         android:fragment="com.android.settings.fuelgauge.SmartBatterySettings"
+         android:key="smart_battery_manager"
+diff --git a/res/xml/sound_settings.xml b/res/xml/sound_settings.xml
+index 607e1ddc55c..963c83e0d15 100644
+--- a/res/xml/sound_settings.xml
++++ b/res/xml/sound_settings.xml
+@@ -133,8 +133,8 @@
+         android:order="-106">
+         <intent
+             android:action="org.p8.dolby.action.SETTINGS"
+-            android:targetPackage="org.p8.dolby"
+-            android:targetClass="org.p8.dolby.DolbySettingsActivity" />
++            android:targetPackage="com.android.settings"
++            android:targetClass="com.android.settings.p8.P8DolbyActivity" />
+     </Preference>
+ 
+     <Preference
+diff --git a/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java b/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java
+index e2dfedd20d3..9be8b18430e 100644
+--- a/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java
++++ b/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java
+@@ -17,6 +17,7 @@
+ package com.android.settings.applications.appinfo;
+ 
+ import android.content.ActivityNotFoundException;
++import android.content.ComponentName;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.pm.ApplicationInfo;
+@@ -37,8 +38,9 @@ import com.android.settingslib.applications.ApplicationsState;
+  */
+ public class P8AppControlPreferenceController extends AppInfoPreferenceControllerBase {
+     private static final String TAG = "P8AppControlPref";
+-    private static final String ACTION_SETTINGS = "org.p8.appcontrol.action.SETTINGS";
+-    private static final String TARGET_PACKAGE = "org.p8.appcontrol";
++    private static final String TARGET_PACKAGE = "com.android.permissioncontroller";
++    private static final String TARGET_ACTIVITY =
++            "com.android.permissioncontroller.p8.P8AppControlActivity";
+     private static final String EXTRA_PACKAGE_NAME = "package_name";
+ 
+     public P8AppControlPreferenceController(Context context, String preferenceKey) {
+@@ -68,8 +70,8 @@ public class P8AppControlPreferenceController extends AppInfoPreferenceControlle
+         if (info == null || TextUtils.isEmpty(info.packageName)) {
+             return false;
+         }
+-        final Intent intent = new Intent(ACTION_SETTINGS);
+-        intent.setPackage(TARGET_PACKAGE);
++        final Intent intent = new Intent();
++        intent.setComponent(new ComponentName(TARGET_PACKAGE, TARGET_ACTIVITY));
+         intent.putExtra(EXTRA_PACKAGE_NAME, info.packageName);
+         try {
+             mContext.startActivity(intent);
+diff --git a/src/com/android/settings/p8/P8DisplayControlActivity.java b/src/com/android/settings/p8/P8DisplayControlActivity.java
+new file mode 100644
+index 00000000000..1fa2160aada
+--- /dev/null
++++ b/src/com/android/settings/p8/P8DisplayControlActivity.java
+@@ -0,0 +1,894 @@
++package com.android.settings.p8;
++
++import android.app.ActivityManager;
++import android.content.ContentResolver;
++import android.content.Intent;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageInfo;
++import android.content.pm.PackageManager;
++import android.content.pm.ResolveInfo;
++import android.content.res.Configuration;
++import android.database.ContentObserver;
++import android.graphics.drawable.Drawable;
++import android.net.Uri;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.Process;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.text.Editable;
++import android.text.TextUtils;
++import android.text.TextWatcher;
++import android.util.Log;
++import android.view.LayoutInflater;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.inputmethod.InputMethodInfo;
++import android.view.inputmethod.InputMethodManager;
++import android.webkit.WebView;
++import android.widget.ImageView;
++import android.widget.ProgressBar;
++import android.widget.RadioButton;
++import android.widget.RadioGroup;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.annotation.NonNull;
++import androidx.appcompat.app.AppCompatActivity;
++import androidx.core.graphics.Insets;
++import androidx.core.view.ViewCompat;
++import androidx.core.view.WindowCompat;
++import androidx.core.view.WindowInsetsCompat;
++import androidx.core.view.WindowInsetsControllerCompat;
++import androidx.recyclerview.widget.LinearLayoutManager;
++import androidx.recyclerview.widget.RecyclerView;
++
++import com.android.settings.R;
++import com.google.android.material.appbar.MaterialToolbar;
++import com.google.android.material.button.MaterialButton;
++import com.google.android.material.checkbox.MaterialCheckBox;
++import com.google.android.material.color.DynamicColors;
++import com.google.android.material.materialswitch.MaterialSwitch;
++import com.google.android.material.textfield.TextInputEditText;
++
++import java.text.Collator;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/**
++ * Framework-only management UI for Lenovo P8 display performance controls: the 90 Hz refresh
++ * rate allowlist and the three-level render resolution overrides.
++ *
++ * Both settings live in Settings.Secure. The activity is intentionally non-persistent and owns
++ * no background service.
++ */
++public class P8DisplayControlActivity extends AppCompatActivity {
++    private static final String TAG = "P8DisplayControl";
++    private static final String EXTRA_PACKAGE_NAME = "package_name";
++    private static final String KEY_HIGH_REFRESH_ALLOWLIST = "p8_high_refresh_allowlist";
++    private static final String KEY_RENDER_SCALE_OVERRIDES = "p8_render_scale_overrides";
++
++    private static final int SCALE_DEFAULT = 80;
++    private static final int SCALE_FAST = 70;
++    private static final int SCALE_NATIVE = 100;
++
++    private static final float LOW_REFRESH_RATE = 60f;
++    private static final float REFRESH_RATE_TOLERANCE = 0.5f;
++    private static final int REFRESH_MODE_HIGH_OFF = 0;
++    private static final int REFRESH_MODE_LOCKED_90 = 1;
++    private static final int REFRESH_MODE_DYNAMIC = 2;
++
++    private static final Set<String> HARD_EXEMPT_PACKAGES = new HashSet<>();
++    static {
++        Collections.addAll(HARD_EXEMPT_PACKAGES,
++                "com.android.systemui",
++                "com.android.settings",
++                "com.android.permissioncontroller",
++                "com.android.packageinstaller",
++                "com.google.android.packageinstaller",
++                "org.lineageos.aperture",
++                "com.android.camera2");
++    }
++
++    private static final String[] COMMON_WEBVIEW_PACKAGES = {
++            "com.android.webview",
++            "com.google.android.webview",
++    };
++
++    private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
++    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
++    private final Set<String> mHighRefreshAllowlist = new HashSet<>();
++    private final LinkedHashMap<String, Integer> mRenderScaleOverrides = new LinkedHashMap<>();
++
++    private PackageManager mPackageManager;
++    private ActivityManager mActivityManager;
++    private View mHeaderContainer;
++    private TextInputEditText mSearchInput;
++    private MaterialCheckBox mShowSystemApps;
++    private RecyclerView mRecyclerView;
++    private View mStateContainer;
++    private ProgressBar mLoadingProgress;
++    private TextView mEmptyView;
++    private TextView mRefreshModeBanner;
++    private AppAdapter mAdapter;
++    private ContentObserver mRefreshSettingsObserver;
++    private int mRefreshMode = REFRESH_MODE_DYNAMIC;
++
++    private List<AppItem> mAllApps = new ArrayList<>();
++    private String mSinglePackage;
++    private boolean mShowSystemAppsChecked;
++    private boolean mLoaded;
++
++    @Override
++    protected void onCreate(Bundle savedInstanceState) {
++        DynamicColors.applyToActivityIfAvailable(this);
++        super.onCreate(savedInstanceState);
++        setContentView(R.layout.p8_display_activity_control);
++        setupSystemBars();
++
++        mPackageManager = getPackageManager();
++        mActivityManager = getSystemService(ActivityManager.class);
++
++        final MaterialToolbar toolbar = findViewById(R.id.p8_display_toolbar);
++        toolbar.setNavigationContentDescription(R.string.p8_display_back);
++        toolbar.setNavigationOnClickListener(v -> getOnBackPressedDispatcher().onBackPressed());
++
++        mHeaderContainer = findViewById(R.id.p8_display_header_container);
++        mSearchInput = findViewById(R.id.p8_display_search_input);
++        mShowSystemApps = findViewById(R.id.p8_display_show_system_apps);
++        mRecyclerView = findViewById(R.id.p8_display_app_list);
++        mStateContainer = findViewById(R.id.p8_display_state_container);
++        mLoadingProgress = findViewById(R.id.p8_display_loading_progress);
++        mEmptyView = findViewById(R.id.p8_display_empty_view);
++        mRefreshModeBanner = findViewById(R.id.p8_display_refresh_mode_banner);
++        mRefreshMode = readGlobalRefreshMode();
++        mRefreshModeBanner.setText(getRefreshModeBannerRes(mRefreshMode));
++
++        mRecyclerView.setLayoutManager(new LinearLayoutManager(this));
++        mAdapter = new AppAdapter();
++        mRecyclerView.setAdapter(mAdapter);
++
++        mShowSystemAppsChecked = mShowSystemApps.isChecked();
++        mShowSystemApps.setOnCheckedChangeListener((buttonView, isChecked) -> {
++            mShowSystemAppsChecked = isChecked;
++            applyFilter();
++        });
++
++        if (getIntent() != null) {
++            mSinglePackage = getIntent().getStringExtra(EXTRA_PACKAGE_NAME);
++        }
++        if (isSingleMode()) {
++            mHeaderContainer.setVisibility(View.GONE);
++        } else {
++            mSearchInput.addTextChangedListener(new TextWatcher() {
++                @Override
++                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
++                }
++
++                @Override
++                public void onTextChanged(CharSequence s, int start, int before, int count) {
++                    applyFilter();
++                }
++
++                @Override
++                public void afterTextChanged(Editable s) {
++                }
++            });
++        }
++
++        showLoadingState();
++        loadAppsAndState();
++    }
++
++    @Override
++    protected void onStart() {
++        super.onStart();
++        updateRefreshModeUi();
++        if (mRefreshSettingsObserver == null) {
++            mRefreshSettingsObserver = new ContentObserver(mMainHandler) {
++                @Override
++                public void onChange(boolean selfChange) {
++                    updateRefreshModeUi();
++                }
++
++                @Override
++                public void onChange(boolean selfChange, Uri uri) {
++                    updateRefreshModeUi();
++                }
++            };
++            final ContentResolver resolver = getContentResolver();
++            resolver.registerContentObserver(
++                    Settings.System.getUriFor(Settings.System.PEAK_REFRESH_RATE),
++                    false, mRefreshSettingsObserver);
++            resolver.registerContentObserver(
++                    Settings.System.getUriFor(Settings.System.MIN_REFRESH_RATE),
++                    false, mRefreshSettingsObserver);
++        }
++    }
++
++    @Override
++    protected void onStop() {
++        super.onStop();
++        if (mRefreshSettingsObserver != null) {
++            getContentResolver().unregisterContentObserver(mRefreshSettingsObserver);
++            mRefreshSettingsObserver = null;
++        }
++    }
++
++    @Override
++    protected void onDestroy() {
++        mExecutor.shutdownNow();
++        super.onDestroy();
++    }
++
++    private int readGlobalRefreshMode() {
++        final ContentResolver resolver = getContentResolver();
++        final float peak = Settings.System.getFloatForUser(resolver,
++                Settings.System.PEAK_REFRESH_RATE, -1f, UserHandle.USER_SYSTEM);
++        final float min = Settings.System.getFloatForUser(resolver,
++                Settings.System.MIN_REFRESH_RATE, 0f, UserHandle.USER_SYSTEM);
++        final boolean highRefreshEnabled = peak <= 0f || Float.isInfinite(peak)
++                || peak > LOW_REFRESH_RATE + REFRESH_RATE_TOLERANCE;
++        if (!highRefreshEnabled) {
++            return REFRESH_MODE_HIGH_OFF;
++        }
++        if (min > LOW_REFRESH_RATE + REFRESH_RATE_TOLERANCE) {
++            return REFRESH_MODE_LOCKED_90;
++        }
++        return REFRESH_MODE_DYNAMIC;
++    }
++
++    private static int getRefreshModeBannerRes(int mode) {
++        if (mode == REFRESH_MODE_HIGH_OFF) {
++            return R.string.p8_display_refresh_mode_banner_high_off;
++        }
++        if (mode == REFRESH_MODE_LOCKED_90) {
++            return R.string.p8_display_refresh_mode_banner_locked_90;
++        }
++        return R.string.p8_display_refresh_mode_banner_dynamic;
++    }
++
++    private void updateRefreshModeUi() {
++        final int mode = readGlobalRefreshMode();
++        final boolean changed = mode != mRefreshMode;
++        mRefreshMode = mode;
++        mRefreshModeBanner.setText(getRefreshModeBannerRes(mode));
++        if (changed && mAdapter != null) {
++            mAdapter.notifyDataSetChanged();
++        }
++    }
++
++    private void setupSystemBars() {
++        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
++        final View root = findViewById(R.id.p8_display_root);
++        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
++            final Insets bars = insets.getInsets(
++                    WindowInsetsCompat.Type.systemBars()
++                            | WindowInsetsCompat.Type.displayCutout());
++            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
++            return insets;
++        });
++        final boolean night = (getResources().getConfiguration().uiMode
++                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
++        final WindowInsetsControllerCompat controller =
++                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
++        if (controller != null) {
++            controller.setAppearanceLightStatusBars(!night);
++            controller.setAppearanceLightNavigationBars(!night);
++        }
++    }
++
++    private boolean isSingleMode() {
++        return !TextUtils.isEmpty(mSinglePackage);
++    }
++
++    private void showLoadingState() {
++        mStateContainer.setVisibility(View.VISIBLE);
++        mLoadingProgress.setVisibility(View.VISIBLE);
++        mEmptyView.setVisibility(View.GONE);
++        mRecyclerView.setVisibility(View.GONE);
++    }
++
++    private void showEmptyState(int textResId) {
++        mStateContainer.setVisibility(View.VISIBLE);
++        mLoadingProgress.setVisibility(View.GONE);
++        mEmptyView.setText(textResId);
++        mEmptyView.setVisibility(View.VISIBLE);
++        mRecyclerView.setVisibility(View.GONE);
++    }
++
++    private void showListState() {
++        mStateContainer.setVisibility(View.GONE);
++        mRecyclerView.setVisibility(View.VISIBLE);
++    }
++
++    private void loadAppsAndState() {
++        mExecutor.execute(() -> {
++            try {
++                final Set<String> highRefresh = readAllowlist(KEY_HIGH_REFRESH_ALLOWLIST);
++                final LinkedHashMap<String, Integer> scaleOverrides = readRenderScaleOverrides();
++                final HardExemptContext hardExemptContext = resolveHardExemptContext();
++                final List<ApplicationInfo> installed = mPackageManager.getInstalledApplications(0);
++                final boolean singleMode = isSingleMode();
++                final List<AppItem> items = new ArrayList<>();
++                for (ApplicationInfo info : installed) {
++                    final String pkg = info.packageName;
++                    if (singleMode && !mSinglePackage.equals(pkg)) {
++                        continue;
++                    }
++                    final boolean thirdParty = isThirdPartyApp(info);
++                    final boolean hardExempt = isHardExempt(pkg, info.uid, hardExemptContext);
++                    final boolean hasLauncher = !thirdParty && !hardExempt
++                            && hasLauncherEntry(pkg);
++                    final boolean managed = !hardExempt && (thirdParty || hasLauncher);
++                    if (!singleMode && !managed) {
++                        continue;
++                    }
++                    final AppItem item = new AppItem();
++                    item.info = info;
++                    item.packageName = pkg;
++                    item.uid = info.uid;
++                    item.isThirdParty = thirdParty;
++                    item.hardExempt = hardExempt;
++                    item.managed = managed;
++                    final CharSequence label = info.loadLabel(mPackageManager);
++                    item.label = label != null ? label.toString() : pkg;
++                    item.highRefresh = managed && highRefresh.contains(pkg);
++                    if (managed) {
++                        final Integer override = scaleOverrides.get(pkg);
++                        item.renderScale = override != null ? override : SCALE_DEFAULT;
++                    } else {
++                        // Hard-exempt or unmanaged system apps always stay at native resolution.
++                        item.renderScale = SCALE_NATIVE;
++                    }
++                    items.add(item);
++                }
++                final Collator collator = Collator.getInstance();
++                Collections.sort(items, (a, b) -> collator.compare(a.label, b.label));
++
++                mMainHandler.post(() -> {
++                    if (isFinishing() || isDestroyed()) {
++                        return;
++                    }
++                    mHighRefreshAllowlist.clear();
++                    mHighRefreshAllowlist.addAll(highRefresh);
++                    mRenderScaleOverrides.clear();
++                    mRenderScaleOverrides.putAll(scaleOverrides);
++                    mAllApps = items;
++                    mLoaded = true;
++                    applyFilter();
++                });
++            } catch (RuntimeException e) {
++                Log.e(TAG, "Failed to load apps", e);
++                mMainHandler.post(() -> {
++                    if (isFinishing() || isDestroyed()) {
++                        return;
++                    }
++                    mAllApps = new ArrayList<>();
++                    mLoaded = true;
++                    showEmptyState(isSingleMode()
++                            ? R.string.p8_display_single_app_missing
++                            : R.string.p8_display_empty_list);
++                });
++            }
++        });
++    }
++
++    private HardExemptContext resolveHardExemptContext() {
++        final HardExemptContext context = new HardExemptContext();
++        context.homePackage = resolveDefaultHomePackage();
++        context.imePackage = resolveDefaultImePackage();
++        context.webViewPackages.addAll(resolveWebViewPackages());
++        Log.d(TAG, "Hard-exempt context: home=" + context.homePackage
++                + " ime=" + context.imePackage
++                + " webview=" + context.webViewPackages);
++        return context;
++    }
++
++    private String resolveDefaultHomePackage() {
++        try {
++            final Intent intent = new Intent(Intent.ACTION_MAIN);
++            intent.addCategory(Intent.CATEGORY_HOME);
++            final ResolveInfo info = mPackageManager.resolveActivity(
++                    intent, PackageManager.MATCH_DEFAULT_ONLY);
++            if (info != null && info.activityInfo != null) {
++                return info.activityInfo.packageName;
++            }
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to resolve default home", e);
++        }
++        return null;
++    }
++
++    private String resolveDefaultImePackage() {
++        try {
++            final String raw = Settings.Secure.getStringForUser(
++                    getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
++                    UserHandle.USER_SYSTEM);
++            if (!TextUtils.isEmpty(raw)) {
++                final int slash = raw.indexOf('/');
++                final String pkg = (slash > 0 ? raw.substring(0, slash) : raw).trim();
++                if (!pkg.isEmpty()) {
++                    return pkg;
++                }
++            }
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to read default IME setting", e);
++        }
++        try {
++            final InputMethodManager imm = getSystemService(InputMethodManager.class);
++            if (imm != null) {
++                final List<InputMethodInfo> imes = imm.getEnabledInputMethodList();
++                if (imes != null && !imes.isEmpty()) {
++                    return imes.get(0).getPackageName();
++                }
++            }
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to query enabled IMEs", e);
++        }
++        return null;
++    }
++
++    private Set<String> resolveWebViewPackages() {
++        final Set<String> result = new HashSet<>();
++        try {
++            final PackageInfo webViewPackage = WebView.getCurrentWebViewPackage();
++            if (webViewPackage != null && !TextUtils.isEmpty(webViewPackage.packageName)) {
++                result.add(webViewPackage.packageName);
++            }
++        } catch (RuntimeException | LinkageError e) {
++            Log.w(TAG, "Failed to get current WebView package", e);
++        }
++        if (result.isEmpty()) {
++            for (String candidate : COMMON_WEBVIEW_PACKAGES) {
++                if (isPackageInstalled(candidate)) {
++                    result.add(candidate);
++                }
++            }
++        }
++        return result;
++    }
++
++    private boolean isPackageInstalled(String packageName) {
++        try {
++            mPackageManager.getPackageInfo(packageName, 0);
++            return true;
++        } catch (PackageManager.NameNotFoundException e) {
++            return false;
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to query package " + packageName, e);
++            return false;
++        }
++    }
++
++    private boolean hasLauncherEntry(String packageName) {
++        try {
++            final Intent intent = new Intent(Intent.ACTION_MAIN);
++            intent.addCategory(Intent.CATEGORY_LAUNCHER);
++            intent.setPackage(packageName);
++            final List<ResolveInfo> resolved = mPackageManager.queryIntentActivities(intent, 0);
++            return resolved != null && !resolved.isEmpty();
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to query launcher entry for " + packageName, e);
++            return false;
++        }
++    }
++
++    private static boolean isHardExempt(String packageName, int uid,
++            HardExemptContext context) {
++        if (uid < Process.FIRST_APPLICATION_UID) {
++            return true;
++        }
++        if (HARD_EXEMPT_PACKAGES.contains(packageName)) {
++            return true;
++        }
++        if (packageName.startsWith("org.p8.")) {
++            return true;
++        }
++        if (context.homePackage != null && context.homePackage.equals(packageName)) {
++            return true;
++        }
++        if (context.imePackage != null && context.imePackage.equals(packageName)) {
++            return true;
++        }
++        return context.webViewPackages.contains(packageName);
++    }
++
++    private static boolean isThirdPartyApp(ApplicationInfo info) {
++        if (info.uid < Process.FIRST_APPLICATION_UID) {
++            return false;
++        }
++        return (info.flags & (ApplicationInfo.FLAG_SYSTEM
++                | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
++    }
++
++    private Set<String> readAllowlist(String key) {
++        final String raw = Settings.Secure.getStringForUser(
++                getContentResolver(), key, UserHandle.USER_SYSTEM);
++        return parseAllowlist(raw);
++    }
++
++    private static Set<String> parseAllowlist(String raw) {
++        final Set<String> result = new HashSet<>();
++        if (TextUtils.isEmpty(raw)) {
++            return result;
++        }
++        for (String token : raw.split(",")) {
++            final String pkg = token.trim();
++            if (!pkg.isEmpty()) {
++                result.add(pkg);
++            }
++        }
++        return result;
++    }
++
++    private LinkedHashMap<String, Integer> readRenderScaleOverrides() {
++        final String raw = Settings.Secure.getStringForUser(
++                getContentResolver(), KEY_RENDER_SCALE_OVERRIDES, UserHandle.USER_SYSTEM);
++        return parseRenderScaleOverrides(raw);
++    }
++
++    private static LinkedHashMap<String, Integer> parseRenderScaleOverrides(String raw) {
++        final LinkedHashMap<String, Integer> result = new LinkedHashMap<>();
++        if (TextUtils.isEmpty(raw)) {
++            return result;
++        }
++        for (String token : raw.split(",")) {
++            final String entry = token.trim();
++            if (entry.isEmpty()) {
++                continue;
++            }
++            final int eq = entry.indexOf('=');
++            if (eq <= 0 || eq >= entry.length() - 1) {
++                continue;
++            }
++            final String pkg = entry.substring(0, eq).trim();
++            final String levelText = entry.substring(eq + 1).trim();
++            if (pkg.isEmpty()) {
++                continue;
++            }
++            final int level;
++            try {
++                level = Integer.parseInt(levelText);
++            } catch (NumberFormatException e) {
++                continue;
++            }
++            if (level == SCALE_FAST || level == SCALE_NATIVE) {
++                result.put(pkg, level);
++            } else if (level == SCALE_DEFAULT) {
++                result.remove(pkg);
++            }
++        }
++        return result;
++    }
++
++    private static String joinRenderScaleOverrides(Map<String, Integer> overrides) {
++        if (overrides.isEmpty()) {
++            return "";
++        }
++        final List<String> entries = new ArrayList<>();
++        for (Map.Entry<String, Integer> entry : overrides.entrySet()) {
++            final Integer level = entry.getValue();
++            if (level == null) {
++                continue;
++            }
++            if (level == SCALE_FAST || level == SCALE_NATIVE) {
++                entries.add(entry.getKey() + "=" + level);
++            }
++        }
++        return TextUtils.join(",", entries);
++    }
++
++    private static String joinAllowlist(Set<String> allowlist) {
++        if (allowlist.isEmpty()) {
++            return "";
++        }
++        final List<String> sorted = new ArrayList<>(allowlist);
++        Collections.sort(sorted);
++        return TextUtils.join(",", sorted);
++    }
++
++    private boolean updateAllowlist(Set<String> allowlist, String key,
++            String packageName, boolean allow) {
++        final boolean wasPresent = allowlist.contains(packageName);
++        if (allow) {
++            allowlist.add(packageName);
++        } else {
++            allowlist.remove(packageName);
++        }
++        final String value = joinAllowlist(allowlist);
++        try {
++            final boolean ok = Settings.Secure.putStringForUser(
++                    getContentResolver(), key, value, UserHandle.USER_SYSTEM);
++            if (!ok) {
++                throw new IllegalStateException("Settings.Secure.putStringForUser returned false");
++            }
++            return true;
++        } catch (RuntimeException e) {
++            if (wasPresent) {
++                allowlist.add(packageName);
++            } else {
++                allowlist.remove(packageName);
++            }
++            Log.w(TAG, "Failed to update " + key + " for " + packageName, e);
++            Toast.makeText(this, R.string.p8_display_update_failed, Toast.LENGTH_SHORT).show();
++            return false;
++        }
++    }
++
++    private boolean updateRenderScaleOverride(String packageName, int level) {
++        if (level != SCALE_DEFAULT && level != SCALE_FAST && level != SCALE_NATIVE) {
++            return false;
++        }
++        final LinkedHashMap<String, Integer> snapshot = new LinkedHashMap<>(mRenderScaleOverrides);
++        if (level == SCALE_DEFAULT) {
++            mRenderScaleOverrides.remove(packageName);
++        } else {
++            mRenderScaleOverrides.put(packageName, level);
++        }
++        final String value = joinRenderScaleOverrides(mRenderScaleOverrides);
++        try {
++            final boolean ok = Settings.Secure.putStringForUser(
++                    getContentResolver(), KEY_RENDER_SCALE_OVERRIDES, value,
++                    UserHandle.USER_SYSTEM);
++            if (!ok) {
++                throw new IllegalStateException("Settings.Secure.putStringForUser returned false");
++            }
++            return true;
++        } catch (RuntimeException e) {
++            mRenderScaleOverrides.clear();
++            mRenderScaleOverrides.putAll(snapshot);
++            Log.w(TAG, "Failed to update " + KEY_RENDER_SCALE_OVERRIDES
++                    + " for " + packageName, e);
++            Toast.makeText(this, R.string.p8_display_update_failed, Toast.LENGTH_SHORT).show();
++            return false;
++        }
++    }
++
++    private String getSearchQuery() {
++        if (mSearchInput == null || mSearchInput.getText() == null) {
++            return "";
++        }
++        return mSearchInput.getText().toString().trim().toLowerCase(Locale.ROOT);
++    }
++
++    private static boolean matchesQuery(AppItem item, String query) {
++        return item.label.toLowerCase(Locale.ROOT).contains(query)
++                || item.packageName.toLowerCase(Locale.ROOT).contains(query);
++    }
++
++    private void applyFilter() {
++        if (isSingleMode()) {
++            final List<AppItem> filtered = new ArrayList<>(mAllApps);
++            mAdapter.setItems(filtered);
++            if (!mLoaded) {
++                return;
++            }
++            if (filtered.isEmpty()) {
++                showEmptyState(R.string.p8_display_single_app_missing);
++            } else {
++                showListState();
++            }
++            return;
++        }
++        final String query = getSearchQuery();
++        final List<AppItem> filtered = new ArrayList<>();
++        for (AppItem item : mAllApps) {
++            if (!mShowSystemAppsChecked && !item.isThirdParty) {
++                continue;
++            }
++            if (TextUtils.isEmpty(query) || matchesQuery(item, query)) {
++                filtered.add(item);
++            }
++        }
++        mAdapter.setItems(filtered);
++        if (!mLoaded) {
++            return;
++        }
++        if (filtered.isEmpty()) {
++            showEmptyState(mShowSystemAppsChecked
++                    ? R.string.p8_display_empty_list_all : R.string.p8_display_empty_list);
++        } else {
++            showListState();
++        }
++    }
++
++    private void stopApp(AppItem item) {
++        try {
++            mActivityManager.forceStopPackage(item.packageName);
++            Toast.makeText(this, getString(R.string.p8_display_stop_done, item.label),
++                    Toast.LENGTH_SHORT).show();
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to force stop " + item.packageName, e);
++            Toast.makeText(this, R.string.p8_display_stop_failed, Toast.LENGTH_SHORT).show();
++        }
++    }
++
++    private void refreshHolder(AppViewHolder holder) {
++        final int position = holder.getBindingAdapterPosition();
++        if (position != RecyclerView.NO_POSITION) {
++            mAdapter.notifyItemChanged(position);
++        }
++    }
++
++    private static int scaleToRadioId(int scale) {
++        if (scale == SCALE_FAST) {
++            return R.id.p8_display_radio_scale_70;
++        }
++        if (scale == SCALE_NATIVE) {
++            return R.id.p8_display_radio_scale_100;
++        }
++        return R.id.p8_display_radio_scale_80;
++    }
++
++    private static int radioIdToScale(int radioId) {
++        if (radioId == R.id.p8_display_radio_scale_70) {
++            return SCALE_FAST;
++        }
++        if (radioId == R.id.p8_display_radio_scale_100) {
++            return SCALE_NATIVE;
++        }
++        if (radioId == R.id.p8_display_radio_scale_80) {
++            return SCALE_DEFAULT;
++        }
++        return 0;
++    }
++
++    private static final class HardExemptContext {
++        String homePackage;
++        String imePackage;
++        final Set<String> webViewPackages = new HashSet<>();
++    }
++
++    private static final class AppItem {
++        ApplicationInfo info;
++        String label;
++        String packageName;
++        int uid;
++        boolean isThirdParty;
++        boolean hardExempt;
++        boolean managed;
++        boolean highRefresh;
++        int renderScale;
++        Drawable icon;
++    }
++
++    private interface SwitchToggle {
++        void onChanged(boolean checked);
++    }
++
++    private final class AppViewHolder extends RecyclerView.ViewHolder {
++        final ImageView icon;
++        final TextView name;
++        final TextView packageName;
++        final MaterialButton stopButton;
++        final TextView readonlyNotice;
++        final View rowHighRefresh;
++        final MaterialSwitch highRefresh;
++        final RadioGroup scaleGroup;
++        final RadioButton scale80;
++        final RadioButton scale70;
++        final RadioButton scale100;
++
++        AppViewHolder(@NonNull View itemView) {
++            super(itemView);
++            icon = itemView.findViewById(R.id.p8_display_app_icon);
++            name = itemView.findViewById(R.id.p8_display_app_name);
++            packageName = itemView.findViewById(R.id.p8_display_app_package);
++            stopButton = itemView.findViewById(R.id.p8_display_stop_button);
++            readonlyNotice = itemView.findViewById(R.id.p8_display_readonly_notice);
++            rowHighRefresh = itemView.findViewById(R.id.p8_display_row_high_refresh);
++            highRefresh = itemView.findViewById(R.id.p8_display_switch_high_refresh);
++            scaleGroup = itemView.findViewById(R.id.p8_display_scale_group);
++            scale80 = itemView.findViewById(R.id.p8_display_radio_scale_80);
++            scale70 = itemView.findViewById(R.id.p8_display_radio_scale_70);
++            scale100 = itemView.findViewById(R.id.p8_display_radio_scale_100);
++        }
++
++        void bind(AppItem item) {
++            if (item.icon == null) {
++                try {
++                    item.icon = item.info.loadIcon(mPackageManager);
++                } catch (RuntimeException e) {
++                    Log.w(TAG, "Failed to load icon for " + item.packageName, e);
++                }
++            }
++            icon.setImageDrawable(item.icon);
++            name.setText(item.label);
++            packageName.setText(item.packageName);
++            readonlyNotice.setVisibility(item.managed ? View.GONE : View.VISIBLE);
++
++            final boolean scaleEnabled = item.managed;
++            final boolean refreshToggleEnabled =
++                    item.managed && mRefreshMode == REFRESH_MODE_DYNAMIC;
++
++            highRefresh.setOnCheckedChangeListener(null);
++            highRefresh.setChecked(item.highRefresh);
++            highRefresh.setEnabled(refreshToggleEnabled);
++            rowHighRefresh.setEnabled(refreshToggleEnabled);
++            rowHighRefresh.setClickable(refreshToggleEnabled);
++            rowHighRefresh.setAlpha(refreshToggleEnabled ? 1f : 0.6f);
++            rowHighRefresh.setOnClickListener(v -> {
++                if (refreshToggleEnabled && highRefresh.isEnabled()) {
++                    highRefresh.toggle();
++                }
++            });
++            highRefresh.setOnCheckedChangeListener((buttonView, isChecked) -> {
++                if (!refreshToggleEnabled) {
++                    refreshHolder(AppViewHolder.this);
++                    return;
++                }
++                final boolean previous = item.highRefresh;
++                item.highRefresh = isChecked;
++                if (!updateAllowlist(mHighRefreshAllowlist, KEY_HIGH_REFRESH_ALLOWLIST,
++                        item.packageName, isChecked)) {
++                    item.highRefresh = previous;
++                    refreshHolder(AppViewHolder.this);
++                }
++            });
++
++            scaleGroup.setOnCheckedChangeListener(null);
++            scaleGroup.check(scaleToRadioId(item.renderScale));
++            scaleGroup.setEnabled(scaleEnabled);
++            scale80.setEnabled(scaleEnabled);
++            scale70.setEnabled(scaleEnabled);
++            scale100.setEnabled(scaleEnabled);
++            scaleGroup.setOnCheckedChangeListener((group, checkedId) -> {
++                if (!scaleEnabled) {
++                    refreshHolder(AppViewHolder.this);
++                    return;
++                }
++                final int level = radioIdToScale(checkedId);
++                if (level == 0 || level == item.renderScale) {
++                    return;
++                }
++                if (updateRenderScaleOverride(item.packageName, level)) {
++                    item.renderScale = level;
++                    Toast.makeText(P8DisplayControlActivity.this,
++                            R.string.p8_display_scale_restart_hint, Toast.LENGTH_SHORT).show();
++                } else {
++                    refreshHolder(AppViewHolder.this);
++                }
++            });
++
++            stopButton.setOnClickListener(v -> stopApp(item));
++        }
++    }
++
++    private final class AppAdapter extends RecyclerView.Adapter<AppViewHolder> {
++        private final List<AppItem> mItems = new ArrayList<>();
++
++        void setItems(List<AppItem> items) {
++            mItems.clear();
++            mItems.addAll(items);
++            notifyDataSetChanged();
++        }
++
++        @NonNull
++        @Override
++        public AppViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
++            final View view = LayoutInflater.from(parent.getContext())
++                    .inflate(R.layout.p8_display_item_control, parent, false);
++            return new AppViewHolder(view);
++        }
++
++        @Override
++        public void onBindViewHolder(@NonNull AppViewHolder holder, int position) {
++            holder.bind(mItems.get(position));
++        }
++
++        @Override
++        public int getItemCount() {
++            return mItems.size();
++        }
++    }
++}
+diff --git a/src/com/android/settings/p8/P8DolbyActivity.java b/src/com/android/settings/p8/P8DolbyActivity.java
+new file mode 100644
+index 00000000000..52bdc51d3aa
+--- /dev/null
++++ b/src/com/android/settings/p8/P8DolbyActivity.java
+@@ -0,0 +1,504 @@
++package com.android.settings.p8;
++
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.ServiceConnection;
++import android.content.res.Configuration;
++import android.os.Bundle;
++import android.os.IBinder;
++import android.util.Log;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.AdapterView;
++import android.widget.ArrayAdapter;
++import android.widget.LinearLayout;
++import android.widget.RadioGroup;
++import android.widget.TextView;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.appcompat.app.AppCompatActivity;
++import androidx.core.graphics.Insets;
++import androidx.core.view.ViewCompat;
++import androidx.core.view.WindowCompat;
++import androidx.core.view.WindowInsetsCompat;
++import androidx.core.view.WindowInsetsControllerCompat;
++
++import com.android.settings.R;
++import com.google.android.material.appbar.MaterialToolbar;
++import com.google.android.material.color.DynamicColors;
++import com.google.android.material.materialswitch.MaterialSwitch;
++import com.google.android.material.slider.Slider;
++import com.google.android.material.textfield.MaterialAutoCompleteTextView;
++import com.google.android.material.textfield.TextInputLayout;
++
++import java.util.Locale;
++
++/**
++ * Embedded Material 3 Dolby Atmos control panel for Settings.
++ *
++ * <p>The DAP AudioEffect is owned by the persistent org.p8.dolby process. This activity binds
++ * to {@code org.p8.dolby.DolbyControlService} while started, reads/writes the shared state over
++ * {@code org.p8.dolby.IDolbyControl}, and unbinds in onStop without stopping the engine.
++ */
++public class P8DolbyActivity extends AppCompatActivity {
++    private static final String TAG = "P8DolbyActivity";
++    private static final float GEQ_STEP_DB = 1f / 16f;
++    private static final float GEQ_MAX_DB = 12f;
++
++    @Nullable
++    private P8DolbyControlClient mClient;
++    private boolean mBound;
++    private boolean mEngineOk;
++    private boolean mUpdatingUi;
++    private P8DolbyState mState = new P8DolbyState();
++    private String[] mPresetLabels = new String[0];
++
++    private MaterialSwitch mSwMaster;
++    private MaterialSwitch mSwDialog;
++    private MaterialSwitch mSwBass;
++    private MaterialSwitch mSwSurround;
++    private MaterialSwitch mSwLeveler;
++    private MaterialSwitch mSwGeq;
++    private RadioGroup mRgProfile;
++    private Slider mSbDialogAmount;
++    private MaterialAutoCompleteTextView mSpGeqPreset;
++    private TextInputLayout mGeqPresetLayout;
++    private TextView mTvDialogAmount;
++    private TextView mTvStatus;
++    private final Slider[] mBandBars = new Slider[P8DolbyState.BAND_COUNT];
++    private final TextView[] mBandValues = new TextView[P8DolbyState.BAND_COUNT];
++
++    private final ServiceConnection mConnection = new ServiceConnection() {
++        @Override
++        public void onServiceConnected(ComponentName name, IBinder service) {
++            if (!mBound) {
++                return;
++            }
++            mClient = new P8DolbyControlClient(service);
++            syncFromService();
++        }
++
++        @Override
++        public void onServiceDisconnected(ComponentName name) {
++            mClient = null;
++            mEngineOk = false;
++            updateStatusText();
++            updateEnabledState();
++        }
++    };
++
++    @Override
++    protected void onCreate(Bundle savedInstanceState) {
++        DynamicColors.applyToActivityIfAvailable(this);
++        super.onCreate(savedInstanceState);
++        setContentView(R.layout.p8_dolby_activity);
++        setupSystemBars();
++
++        final MaterialToolbar toolbar = findViewById(R.id.p8_dolby_toolbar);
++        toolbar.setNavigationContentDescription(R.string.p8_dolby_back);
++        toolbar.setNavigationOnClickListener(v -> getOnBackPressedDispatcher().onBackPressed());
++
++        mSwMaster = findViewById(R.id.p8_dolby_sw_master);
++        mSwDialog = findViewById(R.id.p8_dolby_sw_dialog);
++        mSwBass = findViewById(R.id.p8_dolby_sw_bass);
++        mSwSurround = findViewById(R.id.p8_dolby_sw_surround);
++        mSwLeveler = findViewById(R.id.p8_dolby_sw_leveler);
++        mSwGeq = findViewById(R.id.p8_dolby_sw_geq);
++        mRgProfile = findViewById(R.id.p8_dolby_rg_profile);
++        mSbDialogAmount = findViewById(R.id.p8_dolby_sb_dialog_amount);
++        mSpGeqPreset = findViewById(R.id.p8_dolby_sp_geq_preset);
++        mGeqPresetLayout = findViewById(R.id.p8_dolby_geq_preset_layout);
++        mTvDialogAmount = findViewById(R.id.p8_dolby_tv_dialog_amount);
++        mTvStatus = findViewById(R.id.p8_dolby_tv_status);
++
++        mSbDialogAmount.setValueFrom(0f);
++        mSbDialogAmount.setValueTo(16f);
++        mSbDialogAmount.setStepSize(1f);
++        mSbDialogAmount.setValue(6f);
++
++        mPresetLabels = new String[] {
++                getString(R.string.p8_dolby_geq_preset_flat),
++                getString(R.string.p8_dolby_geq_preset_bass),
++                getString(R.string.p8_dolby_geq_preset_vocal),
++                getString(R.string.p8_dolby_geq_preset_rock),
++                getString(R.string.p8_dolby_geq_preset_custom)
++        };
++
++        buildBandRows();
++        setupPresetDropdown();
++        setupListeners();
++        setupRowClicks();
++        updateUiFromState();
++    }
++
++    private void setupSystemBars() {
++        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
++        final View root = findViewById(R.id.p8_dolby_root);
++        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
++            final Insets bars = insets.getInsets(
++                    WindowInsetsCompat.Type.systemBars()
++                            | WindowInsetsCompat.Type.displayCutout());
++            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
++            return insets;
++        });
++        final boolean night = (getResources().getConfiguration().uiMode
++                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
++        final WindowInsetsControllerCompat controller =
++                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
++        if (controller != null) {
++            controller.setAppearanceLightStatusBars(!night);
++            controller.setAppearanceLightNavigationBars(!night);
++        }
++    }
++
++    @Override
++    protected void onStart() {
++        super.onStart();
++        mClient = null;
++        mEngineOk = false;
++        if (!mBound) {
++            final boolean bound;
++            try {
++                bound = bindService(P8DolbyControlClient.createBindIntent(), mConnection,
++                        Context.BIND_AUTO_CREATE);
++            } catch (SecurityException e) {
++                Log.w(TAG, "Unable to bind Dolby control service", e);
++                mTvStatus.setText(R.string.p8_dolby_status_failed);
++                updateEnabledState();
++                return;
++            }
++            mBound = bound;
++            mTvStatus.setText(bound
++                    ? R.string.p8_dolby_status_connecting
++                    : R.string.p8_dolby_status_failed);
++            updateEnabledState();
++        }
++    }
++
++    @Override
++    protected void onStop() {
++        /* Keep the persistent org.p8.dolby engine alive while the UI is closed. */
++        if (mBound) {
++            unbindService(mConnection);
++            mBound = false;
++        }
++        mClient = null;
++        mEngineOk = false;
++        super.onStop();
++    }
++
++    /* ------------------------------------------------------------------ */
++
++    private void syncFromService() {
++        final P8DolbyControlClient client = mClient;
++        if (client == null) {
++            mEngineOk = false;
++            updateStatusText();
++            updateEnabledState();
++            return;
++        }
++        final Bundle bundle = client.getState();
++        if (bundle == null) {
++            mEngineOk = false;
++            updateStatusText();
++            updateEnabledState();
++            return;
++        }
++        mState = P8DolbyState.fromBundle(bundle);
++        mEngineOk = bundle.getBoolean(P8DolbyState.KEY_ENGINE_OPEN, false);
++        updateUiFromState();
++        updateStatusText();
++    }
++
++    private void updateStatusText() {
++        if (mClient == null) {
++            mTvStatus.setText(R.string.p8_dolby_status_failed);
++        } else {
++            mTvStatus.setText(mEngineOk
++                    ? R.string.p8_dolby_status_connected
++                    : R.string.p8_dolby_status_failed);
++        }
++    }
++
++    private void buildBandRows() {
++        final LinearLayout container = findViewById(R.id.p8_dolby_ll_geq_bands);
++        for (int i = 0; i < P8DolbyState.BAND_COUNT; i++) {
++            final int band = i;
++            final LinearLayout row = new LinearLayout(this);
++            row.setOrientation(LinearLayout.HORIZONTAL);
++            row.setGravity(Gravity.CENTER_VERTICAL);
++
++            final TextView freq = new TextView(this);
++            freq.setText(freqLabel(P8DolbyState.BAND_FREQS[i]));
++            freq.setTextSize(12);
++            freq.setAlpha(0.75f);
++            freq.setWidth(dp(56));
++
++            final Slider bar = new Slider(this);
++            bar.setValueFrom(-GEQ_MAX_DB);
++            bar.setValueTo(GEQ_MAX_DB);
++            bar.setStepSize(GEQ_STEP_DB);
++            bar.setValue(0f);
++            final LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
++                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
++            bar.setLayoutParams(barLp);
++
++            final TextView value = new TextView(this);
++            value.setTextSize(12);
++            value.setWidth(dp(64));
++            value.setGravity(Gravity.END);
++
++            row.addView(freq);
++            row.addView(bar);
++            row.addView(value);
++            container.addView(row);
++
++            mBandBars[i] = bar;
++            mBandValues[i] = value;
++
++            bar.addOnChangeListener((slider, sliderValue, fromUser) ->
++                    mBandValues[band].setText(dbLabel(Math.round(sliderValue * 16f))));
++            bar.addOnSliderTouchListener(new Slider.OnSliderTouchListener() {
++                @Override
++                public void onStartTrackingTouch(@NonNull Slider slider) {
++                }
++
++                @Override
++                public void onStopTrackingTouch(@NonNull Slider slider) {
++                    if (mUpdatingUi) {
++                        return;
++                    }
++                    mState.geqBands[band] = Math.round(slider.getValue() * 16f);
++                    mState.geqPreset = P8DolbyState.GEQ_PRESET_COUNT - 1;
++                    mState.geq = true;
++                    mUpdatingUi = true;
++                    mSpGeqPreset.setText(mPresetLabels[mState.geqPreset], false);
++                    mSwGeq.setChecked(true);
++                    mUpdatingUi = false;
++                    saveAndApply();
++                }
++            });
++        }
++    }
++
++    private void setupPresetDropdown() {
++        final ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
++                android.R.layout.simple_list_item_1, mPresetLabels);
++        mSpGeqPreset.setAdapter(adapter);
++        mSpGeqPreset.setOnItemClickListener(new AdapterView.OnItemClickListener() {
++            @Override
++            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
++                if (mUpdatingUi || position == mState.geqPreset) {
++                    return;
++                }
++                mState.geqPreset = P8DolbyState.clamp(position, 0,
++                        P8DolbyState.GEQ_PRESET_COUNT - 1);
++                if (position < P8DolbyState.GEQ_PRESET_COUNT - 1) {
++                    final int[] bands = P8DolbyState.presetBands(position);
++                    System.arraycopy(bands, 0, mState.geqBands, 0, bands.length);
++                    mState.geq = true;
++                    mUpdatingUi = true;
++                    mSwGeq.setChecked(true);
++                    refreshBandBars();
++                    mUpdatingUi = false;
++                }
++                saveAndApply();
++            }
++        });
++    }
++
++    private void setupListeners() {
++        mSwMaster.setOnCheckedChangeListener((buttonView, isChecked) -> {
++            if (mUpdatingUi) {
++                return;
++            }
++            mState.master = isChecked;
++            saveAndApply();
++        });
++
++        mRgProfile.setOnCheckedChangeListener((group, checkedId) -> {
++            if (mUpdatingUi) {
++                return;
++            }
++            final View checked = group.findViewById(checkedId);
++            if (checked != null) {
++                mState.profile = group.indexOfChild(checked);
++                saveAndApply();
++            }
++        });
++
++        mSwDialog.setOnCheckedChangeListener((buttonView, isChecked) -> {
++            if (mUpdatingUi) {
++                return;
++            }
++            mState.dialog = isChecked;
++            saveAndApply();
++        });
++
++        mSwBass.setOnCheckedChangeListener((buttonView, isChecked) -> {
++            if (mUpdatingUi) {
++                return;
++            }
++            mState.bass = isChecked;
++            saveAndApply();
++        });
++
++        mSwSurround.setOnCheckedChangeListener((buttonView, isChecked) -> {
++            if (mUpdatingUi) {
++                return;
++            }
++            mState.surround = isChecked;
++            saveAndApply();
++        });
++
++        mSwLeveler.setOnCheckedChangeListener((buttonView, isChecked) -> {
++            if (mUpdatingUi) {
++                return;
++            }
++            mState.leveler = isChecked;
++            saveAndApply();
++        });
++
++        mSwGeq.setOnCheckedChangeListener((buttonView, isChecked) -> {
++            if (mUpdatingUi) {
++                return;
++            }
++            mState.geq = isChecked;
++            saveAndApply();
++        });
++
++        mSbDialogAmount.addOnChangeListener((slider, value, fromUser) ->
++                mTvDialogAmount.setText(String.format(Locale.US, "%d", Math.round(value))));
++        mSbDialogAmount.addOnSliderTouchListener(new Slider.OnSliderTouchListener() {
++            @Override
++            public void onStartTrackingTouch(@NonNull Slider slider) {
++            }
++
++            @Override
++            public void onStopTrackingTouch(@NonNull Slider slider) {
++                if (mUpdatingUi) {
++                    return;
++                }
++                mState.dialogAmount = Math.round(slider.getValue());
++                saveAndApply();
++            }
++        });
++
++        final View reset = findViewById(R.id.p8_dolby_btn_reset);
++        reset.setOnClickListener(v -> {
++            final P8DolbyState fresh = new P8DolbyState();
++            fresh.initialized = true;
++            mState = fresh;
++            updateUiFromState();
++            saveAndApply();
++        });
++    }
++
++    private void setupRowClicks() {
++        bindRow(R.id.p8_dolby_row_master, mSwMaster);
++        bindRow(R.id.p8_dolby_row_dialog, mSwDialog);
++        bindRow(R.id.p8_dolby_row_bass, mSwBass);
++        bindRow(R.id.p8_dolby_row_surround, mSwSurround);
++        bindRow(R.id.p8_dolby_row_leveler, mSwLeveler);
++        bindRow(R.id.p8_dolby_row_geq, mSwGeq);
++    }
++
++    private void bindRow(int rowId, MaterialSwitch sw) {
++        final View row = findViewById(rowId);
++        row.setOnClickListener(v -> {
++            if (sw.isEnabled()) {
++                sw.toggle();
++            }
++        });
++    }
++
++    /* ------------------------------------------------------------------ */
++
++    private void saveAndApply() {
++        final P8DolbyControlClient client = mClient;
++        if (client == null) {
++            mEngineOk = false;
++            updateStatusText();
++            updateEnabledState();
++            return;
++        }
++        mState.initialized = true;
++        mEngineOk = client.applyState(mState.toBundle());
++        updateStatusText();
++        updateEnabledState();
++    }
++
++    private void updateUiFromState() {
++        mUpdatingUi = true;
++        final int profile = P8DolbyState.clamp(mState.profile, 0,
++                P8DolbyState.PROFILE_COUNT - 1);
++        final int preset = P8DolbyState.clamp(mState.geqPreset, 0,
++                P8DolbyState.GEQ_PRESET_COUNT - 1);
++        mSwMaster.setChecked(mState.master);
++        mSwDialog.setChecked(mState.dialog);
++        mSwBass.setChecked(mState.bass);
++        mSwSurround.setChecked(mState.surround);
++        mSwLeveler.setChecked(mState.leveler);
++        mSwGeq.setChecked(mState.geq);
++        final View radio = mRgProfile.getChildAt(profile);
++        if (radio != null) {
++            mRgProfile.check(radio.getId());
++        }
++        mSbDialogAmount.setValue(mState.dialogAmount);
++        mTvDialogAmount.setText(String.format(Locale.US, "%d", mState.dialogAmount));
++        mSpGeqPreset.setText(mPresetLabels[preset], false);
++        refreshBandBars();
++        mUpdatingUi = false;
++        updateEnabledState();
++    }
++
++    private void refreshBandBars() {
++        for (int i = 0; i < P8DolbyState.BAND_COUNT; i++) {
++            final float value = P8DolbyState.clamp(mState.geqBands[i], -480, 480) / 16f;
++            final float clamped = Math.max(-GEQ_MAX_DB, Math.min(GEQ_MAX_DB, value));
++            mBandBars[i].setValue(clamped);
++            mBandValues[i].setText(dbLabel(mState.geqBands[i]));
++        }
++    }
++
++    private void updateEnabledState() {
++        final boolean on = mEngineOk && mState.master;
++        mSwMaster.setEnabled(mEngineOk);
++        mSwDialog.setEnabled(on);
++        mSwBass.setEnabled(on);
++        mSwSurround.setEnabled(on);
++        mSwLeveler.setEnabled(on);
++        mSwGeq.setEnabled(on);
++        mSbDialogAmount.setEnabled(on && mState.dialog);
++        mSpGeqPreset.setEnabled(on && mState.geq);
++        mGeqPresetLayout.setEnabled(on && mState.geq);
++        for (int i = 0; i < P8DolbyState.BAND_COUNT; i++) {
++            mBandBars[i].setEnabled(on && mState.geq);
++            mBandValues[i].setAlpha(on && mState.geq ? 1f : 0.4f);
++        }
++        findViewById(R.id.p8_dolby_btn_reset).setEnabled(mEngineOk);
++    }
++
++    /* ------------------------------------------------------------------ */
++
++    private int dp(int v) {
++        return Math.round(TypedValue.applyDimension(
++                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
++    }
++
++    @NonNull
++    private static String freqLabel(int f) {
++        if (f >= 1000) {
++            return String.format(Locale.US, "%.1fk", f / 1000f);
++        }
++        return f + "Hz";
++    }
++
++    @NonNull
++    private static String dbLabel(int raw) {
++        return String.format(Locale.US, "%+.1f dB", raw / 16f);
++    }
++}
+diff --git a/src/com/android/settings/p8/P8DolbyControlClient.java b/src/com/android/settings/p8/P8DolbyControlClient.java
+new file mode 100644
+index 00000000000..9ad411482ad
+--- /dev/null
++++ b/src/com/android/settings/p8/P8DolbyControlClient.java
+@@ -0,0 +1,103 @@
++package com.android.settings.p8;
++
++import android.content.ComponentName;
++import android.content.Intent;
++import android.os.Bundle;
++import android.os.IBinder;
++import android.os.Parcel;
++import android.os.RemoteException;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * Minimal Binder client for org.p8.dolby.IDolbyControl.
++ *
++ * <p>Settings-core does not compile .aidl files, so this class mirrors the wire protocol
++ * generated by the AIDL compiler for the interface in
++ * device/lenovo/msm8953-common/P8Dolby/src/org/p8/dolby/IDolbyControl.aidl:
++ * descriptor "org.p8.dolby.IDolbyControl", transactions getState (0), applyState (1) and
++ * isEngineOpen (2), in declaration order.
++ */
++public final class P8DolbyControlClient {
++    public static final String PACKAGE = "org.p8.dolby";
++    public static final String SERVICE_CLASS = "org.p8.dolby.DolbyControlService";
++    public static final String ACTION_CONTROL = "org.p8.dolby.action.CONTROL";
++
++    private static final String DESCRIPTOR = "org.p8.dolby.IDolbyControl";
++    private static final int TRANSACTION_GET_STATE = IBinder.FIRST_CALL_TRANSACTION + 0;
++    private static final int TRANSACTION_APPLY_STATE = IBinder.FIRST_CALL_TRANSACTION + 1;
++    private static final int TRANSACTION_IS_ENGINE_OPEN = IBinder.FIRST_CALL_TRANSACTION + 2;
++
++    private final IBinder mRemote;
++
++    public P8DolbyControlClient(@NonNull IBinder remote) {
++        mRemote = remote;
++    }
++
++    @NonNull
++    public static Intent createBindIntent() {
++        return new Intent(ACTION_CONTROL)
++                .setComponent(new ComponentName(PACKAGE, SERVICE_CLASS));
++    }
++
++    @Nullable
++    public Bundle getState() {
++        final Parcel data = Parcel.obtain();
++        final Parcel reply = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            if (!mRemote.transact(TRANSACTION_GET_STATE, data, reply, 0)) {
++                return null;
++            }
++            reply.readException();
++            if (reply.readInt() != 0) {
++                return Bundle.CREATOR.createFromParcel(reply);
++            }
++            return null;
++        } catch (RemoteException e) {
++            return null;
++        } finally {
++            reply.recycle();
++            data.recycle();
++        }
++    }
++
++    public boolean applyState(@NonNull Bundle state) {
++        final Parcel data = Parcel.obtain();
++        final Parcel reply = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            data.writeInt(1);
++            state.writeToParcel(data, 0);
++            if (!mRemote.transact(TRANSACTION_APPLY_STATE, data, reply, 0)) {
++                return false;
++            }
++            reply.readException();
++            return reply.readInt() != 0;
++        } catch (RemoteException e) {
++            return false;
++        } finally {
++            reply.recycle();
++            data.recycle();
++        }
++    }
++
++    public boolean isEngineOpen() {
++        final Parcel data = Parcel.obtain();
++        final Parcel reply = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            if (!mRemote.transact(TRANSACTION_IS_ENGINE_OPEN, data, reply, 0)) {
++                return false;
++            }
++            reply.readException();
++            return reply.readInt() != 0;
++        } catch (RemoteException e) {
++            return false;
++        } finally {
++            reply.recycle();
++            data.recycle();
++        }
++    }
++}
+diff --git a/src/com/android/settings/p8/P8DolbyState.java b/src/com/android/settings/p8/P8DolbyState.java
+new file mode 100644
+index 00000000000..2c33f66a74a
+--- /dev/null
++++ b/src/com/android/settings/p8/P8DolbyState.java
+@@ -0,0 +1,114 @@
++package com.android.settings.p8;
++
++import android.os.Bundle;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * Client-side mirror of org.p8.dolby.DolbyState and the Bundle schema used by
++ * org.p8.dolby.IDolbyControl.
++ */
++public final class P8DolbyState {
++    public static final int PROFILE_COUNT = 5;
++    public static final int BAND_COUNT = 20;
++    public static final int GEQ_PRESET_COUNT = 5;
++
++    /** Centre frequencies used by the DAX3 graphic equalizer / audio optimizer. */
++    public static final int[] BAND_FREQS = {
++            47, 141, 234, 328, 469, 656, 844, 1031, 1313, 1688,
++            2250, 3000, 3750, 4688, 5813, 7125, 9000, 11250, 13875, 19688
++    };
++
++    /* GEQ presets, values in 1/16 dB (same unit as dax-default.xml). */
++    private static final int[][] GEQ_PRESETS = {
++            {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
++            {96, 96, 80, 64, 32, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
++            {-32, -16, 0, 0, 0, 0, 32, 32, 32, 32, 48, 48, 32, 16, 0, 0, 0, 0, 0, 0},
++            {80, 64, 48, 32, 0, 0, 0, 0, -16, -16, 0, 16, 32, 48, 48, 32, 32, 16, 0, 0},
++            {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
++    };
++
++    /* Bundle keys shared with org.p8.dolby.DolbyControlService. */
++    public static final String KEY_ENGINE_OPEN = "engine_open";
++    public static final String KEY_INITIALIZED = "initialized";
++    public static final String KEY_MASTER = "master";
++    public static final String KEY_PROFILE = "profile";
++    public static final String KEY_DIALOG = "dialog";
++    public static final String KEY_DIALOG_AMOUNT = "dialog_amount";
++    public static final String KEY_BASS = "bass";
++    public static final String KEY_SURROUND = "surround";
++    public static final String KEY_LEVELER = "leveler";
++    public static final String KEY_GEQ = "geq";
++    public static final String KEY_GEQ_PRESET = "geq_preset";
++    public static final String KEY_GEQ_BANDS = "geq_bands";
++
++    public boolean initialized;
++    public boolean master = true;
++    public int profile = 0;
++    public boolean dialog;
++    public int dialogAmount = 6;
++    public boolean bass;
++    public boolean surround;
++    public boolean leveler;
++    public boolean geq;
++    public int geqPreset;
++    public final int[] geqBands = new int[BAND_COUNT];
++
++    public P8DolbyState() {
++    }
++
++    @NonNull
++    public static P8DolbyState fromBundle(@Nullable Bundle bundle) {
++        final P8DolbyState s = new P8DolbyState();
++        if (bundle == null) {
++            System.arraycopy(presetBands(s.geqPreset), 0, s.geqBands, 0, BAND_COUNT);
++            return s;
++        }
++        s.initialized = bundle.getBoolean(KEY_INITIALIZED, s.initialized);
++        s.master = bundle.getBoolean(KEY_MASTER, s.master);
++        s.profile = clamp(bundle.getInt(KEY_PROFILE, s.profile), 0, PROFILE_COUNT - 1);
++        s.dialog = bundle.getBoolean(KEY_DIALOG, s.dialog);
++        s.dialogAmount = clamp(bundle.getInt(KEY_DIALOG_AMOUNT, s.dialogAmount), 0, 16);
++        s.bass = bundle.getBoolean(KEY_BASS, s.bass);
++        s.surround = bundle.getBoolean(KEY_SURROUND, s.surround);
++        s.leveler = bundle.getBoolean(KEY_LEVELER, s.leveler);
++        s.geq = bundle.getBoolean(KEY_GEQ, s.geq);
++        s.geqPreset = clamp(bundle.getInt(KEY_GEQ_PRESET, s.geqPreset), 0, GEQ_PRESET_COUNT - 1);
++        final int[] bands = bundle.getIntArray(KEY_GEQ_BANDS);
++        if (bands != null && bands.length == BAND_COUNT) {
++            for (int i = 0; i < BAND_COUNT; i++) {
++                s.geqBands[i] = clamp(bands[i], -480, 480);
++            }
++        } else {
++            System.arraycopy(presetBands(s.geqPreset), 0, s.geqBands, 0, BAND_COUNT);
++        }
++        return s;
++    }
++
++    @NonNull
++    public Bundle toBundle() {
++        final Bundle b = new Bundle();
++        b.putBoolean(KEY_INITIALIZED, true);
++        b.putBoolean(KEY_MASTER, master);
++        b.putInt(KEY_PROFILE, profile);
++        b.putBoolean(KEY_DIALOG, dialog);
++        b.putInt(KEY_DIALOG_AMOUNT, dialogAmount);
++        b.putBoolean(KEY_BASS, bass);
++        b.putBoolean(KEY_SURROUND, surround);
++        b.putBoolean(KEY_LEVELER, leveler);
++        b.putBoolean(KEY_GEQ, geq);
++        b.putInt(KEY_GEQ_PRESET, geqPreset);
++        b.putIntArray(KEY_GEQ_BANDS, geqBands.clone());
++        return b;
++    }
++
++    public static int[] presetBands(int preset) {
++        final int p = clamp(preset, 0, GEQ_PRESETS.length - 1);
++        return GEQ_PRESETS[p].clone();
++    }
++
++    public static int clamp(int v, int lo, int hi) {
++        return v < lo ? lo : (v > hi ? hi : v);
++    }
++}
+diff --git a/src/com/android/settings/p8/P8PerformanceFragment.java b/src/com/android/settings/p8/P8PerformanceFragment.java
+new file mode 100644
+index 00000000000..4ebc9e1e852
+--- /dev/null
++++ b/src/com/android/settings/p8/P8PerformanceFragment.java
+@@ -0,0 +1,145 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.p8;
++
++import android.app.settings.SettingsEnums;
++import android.content.Context;
++import android.os.Bundle;
++import android.util.Log;
++import android.widget.Toast;
++
++import androidx.preference.Preference;
++
++import com.android.settings.R;
++import com.android.settings.SettingsPreferenceFragment;
++import com.android.settingslib.widget.SelectorWithWidgetPreference;
++
++/** Native Settings page for the Lenovo P8 performance profile. */
++public class P8PerformanceFragment extends SettingsPreferenceFragment
++        implements SelectorWithWidgetPreference.OnClickListener {
++    private static final String TAG = "P8PerformanceFragment";
++
++    private static final String KEY_BALANCED = "p8_perf_balanced";
++    private static final String KEY_PERFORMANCE = "p8_perf_performance";
++    private static final String KEY_POWER_SAVE = "p8_perf_power_save";
++
++    private SelectorWithWidgetPreference mBalancedPreference;
++    private SelectorWithWidgetPreference mPerformancePreference;
++    private SelectorWithWidgetPreference mPowerSavePreference;
++    private int mCurrentMode = P8PerformanceModeManager.MODE_BALANCED;
++
++    public P8PerformanceFragment() {
++        // Required public no-arg constructor for fragment inflation from preferences XML.
++    }
++
++    @Override
++    public int getMetricsCategory() {
++        return SettingsEnums.FUELGAUGE_POWER_USAGE_SUMMARY_V2;
++    }
++
++    @Override
++    protected int getPreferenceScreenResId() {
++        return R.xml.p8_performance_mode;
++    }
++
++    @Override
++    public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
++        super.onCreatePreferences(savedInstanceState, rootKey);
++
++        mBalancedPreference = findPreference(KEY_BALANCED);
++        mPerformancePreference = findPreference(KEY_PERFORMANCE);
++        mPowerSavePreference = findPreference(KEY_POWER_SAVE);
++        if (mBalancedPreference == null || mPerformancePreference == null
++                || mPowerSavePreference == null) {
++            Log.e(TAG, "Missing performance profile preferences");
++            return;
++        }
++
++        mBalancedPreference.setOnClickListener(this);
++        mPerformancePreference.setOnClickListener(this);
++        mPowerSavePreference.setOnClickListener(this);
++
++        final Context context = getContext();
++        if (context != null) {
++            mCurrentMode = P8PerformanceModeManager.getMode(context);
++        }
++        updateCheckedState(mCurrentMode);
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        final Context context = getContext();
++        if (context != null) {
++            mCurrentMode = P8PerformanceModeManager.getMode(context);
++        }
++        updateCheckedState(mCurrentMode);
++    }
++
++    @Override
++    public void onRadioButtonClicked(SelectorWithWidgetPreference preference) {
++        final int targetMode = modeForPreference(preference);
++        if (targetMode < 0) {
++            return;
++        }
++        if (targetMode == mCurrentMode) {
++            updateCheckedState(mCurrentMode);
++            return;
++        }
++
++        final Context context = getContext();
++        if (context == null) {
++            updateCheckedState(mCurrentMode);
++            return;
++        }
++
++        if (P8PerformanceModeManager.setMode(context, targetMode)) {
++            mCurrentMode = targetMode;
++            updateCheckedState(mCurrentMode);
++        } else {
++            updateCheckedState(mCurrentMode);
++            Toast.makeText(context, R.string.p8_perf_apply_failed, Toast.LENGTH_SHORT).show();
++        }
++    }
++
++    private void updateCheckedState(int mode) {
++        if (mBalancedPreference == null || mPerformancePreference == null
++                || mPowerSavePreference == null) {
++            return;
++        }
++        mBalancedPreference.setChecked(mode == P8PerformanceModeManager.MODE_BALANCED);
++        mPerformancePreference.setChecked(mode == P8PerformanceModeManager.MODE_PERFORMANCE);
++        mPowerSavePreference.setChecked(mode == P8PerformanceModeManager.MODE_POWER_SAVE);
++    }
++
++    private static int modeForPreference(Preference preference) {
++        if (preference == null) {
++            return -1;
++        }
++        final String key = preference.getKey();
++        if (KEY_BALANCED.equals(key)) {
++            return P8PerformanceModeManager.MODE_BALANCED;
++        }
++        if (KEY_PERFORMANCE.equals(key)) {
++            return P8PerformanceModeManager.MODE_PERFORMANCE;
++        }
++        if (KEY_POWER_SAVE.equals(key)) {
++            return P8PerformanceModeManager.MODE_POWER_SAVE;
++        }
++        return -1;
++    }
++}
+diff --git a/src/com/android/settings/p8/P8PerformanceModeManager.java b/src/com/android/settings/p8/P8PerformanceModeManager.java
+new file mode 100644
+index 00000000000..412fd0082cb
+--- /dev/null
++++ b/src/com/android/settings/p8/P8PerformanceModeManager.java
+@@ -0,0 +1,144 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.p8;
++
++import android.content.Context;
++import android.os.IBinder;
++import android.os.IPowerManager;
++import android.os.RemoteException;
++import android.os.ServiceManager;
++import android.provider.Settings;
++import android.util.Log;
++
++/** Applies Lenovo P8 performance profiles through PowerHAL from inside Settings. */
++public final class P8PerformanceModeManager {
++    private static final String TAG = "P8PerformanceSettings";
++
++    /** Authoritative settings key shared with org.p8.performance. */
++    public static final String SECURE_KEY = "p8_performance_mode";
++
++    public static final int MODE_BALANCED = 0;
++    public static final int MODE_PERFORMANCE = 1;
++    public static final int MODE_POWER_SAVE = 2;
++
++    // Keep in sync with PowerManagerInternal / aidl.android.hardware.power.Mode.
++    private static final int POWER_MODE_LOW_POWER = 1;
++    private static final int POWER_MODE_FIXED_PERFORMANCE = 3;
++
++    private P8PerformanceModeManager() {
++    }
++
++    public static int getMode(Context context) {
++        try {
++            final int mode = Settings.Secure.getInt(
++                    context.getContentResolver(), SECURE_KEY, MODE_BALANCED);
++            if (mode >= MODE_BALANCED && mode <= MODE_POWER_SAVE) {
++                return mode;
++            }
++            Log.w(TAG, "Ignoring invalid " + SECURE_KEY + "=" + mode);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Unable to read " + SECURE_KEY + " from Settings.Secure", e);
++        }
++        return MODE_BALANCED;
++    }
++
++    public static boolean setMode(Context context, int mode) {
++        if (mode < MODE_BALANCED || mode > MODE_POWER_SAVE) {
++            return false;
++        }
++        if (!applyMode(mode)) {
++            return false;
++        }
++        saveMode(context, mode);
++        return true;
++    }
++
++    private static void saveMode(Context context, int mode) {
++        try {
++            final boolean saved = Settings.Secure.putInt(
++                    context.getContentResolver(), SECURE_KEY, mode);
++            if (!saved) {
++                Log.w(TAG, "Settings.Secure.putInt(" + SECURE_KEY + ", " + mode
++                        + ") returned false");
++            }
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Unable to persist " + SECURE_KEY + "=" + mode, e);
++        }
++    }
++
++    private static boolean applyMode(int mode) {
++        if (mode == MODE_PERFORMANCE) {
++            // End the profile being replaced before enabling the new PowerHAL hint.
++            final boolean lowPowerDisabled = setPowerMode(POWER_MODE_LOW_POWER, false);
++            if (!lowPowerDisabled) {
++                Log.w(TAG, "applyMode(performance): disabling LOW_POWER returned false;"
++                        + " continuing");
++            }
++            final boolean enabled = setPowerMode(POWER_MODE_FIXED_PERFORMANCE, true);
++            Log.i(TAG, "applyMode(performance): disable LOW_POWER=" + lowPowerDisabled
++                    + ", enable FIXED_PERFORMANCE=" + enabled);
++            return enabled;
++        }
++        if (mode == MODE_POWER_SAVE) {
++            final boolean fixedPerformanceDisabled =
++                    setPowerMode(POWER_MODE_FIXED_PERFORMANCE, false);
++            if (!fixedPerformanceDisabled) {
++                Log.w(TAG, "applyMode(power_save): disabling FIXED_PERFORMANCE returned false;"
++                        + " continuing");
++            }
++            final boolean enabled = setPowerMode(POWER_MODE_LOW_POWER, true);
++            Log.i(TAG, "applyMode(power_save): disable FIXED_PERFORMANCE="
++                    + fixedPerformanceDisabled + ", enable LOW_POWER=" + enabled);
++            return enabled;
++        }
++        // Balanced: disable both profiles. Disabling a mode that is not active may report
++        // false, so always attempt both and consider the profile applied.
++        final boolean fixedPerformanceDisabled =
++                setPowerMode(POWER_MODE_FIXED_PERFORMANCE, false);
++        final boolean lowPowerDisabled = setPowerMode(POWER_MODE_LOW_POWER, false);
++        if (!fixedPerformanceDisabled || !lowPowerDisabled) {
++            Log.w(TAG, "applyMode(balanced): disable FIXED_PERFORMANCE="
++                    + fixedPerformanceDisabled + ", disable LOW_POWER=" + lowPowerDisabled);
++        }
++        Log.i(TAG, "applyMode(balanced): disable FIXED_PERFORMANCE="
++                + fixedPerformanceDisabled + ", disable LOW_POWER=" + lowPowerDisabled);
++        return true;
++    }
++
++    private static boolean setPowerMode(int mode, boolean enabled) {
++        try {
++            final IBinder binder = ServiceManager.getService(Context.POWER_SERVICE);
++            if (binder == null) {
++                Log.w(TAG, "Power service is unavailable");
++                return false;
++            }
++            final IPowerManager powerManager = IPowerManager.Stub.asInterface(binder);
++            if (powerManager == null) {
++                Log.w(TAG, "IPowerManager is unavailable");
++                return false;
++            }
++            final boolean result = powerManager.setPowerModeChecked(mode, enabled);
++            if (!result) {
++                Log.w(TAG, "setPowerModeChecked(" + mode + ", " + enabled + ") returned false");
++            }
++            return result;
++        } catch (RemoteException | RuntimeException e) {
++            Log.w(TAG, "setPowerModeChecked(" + mode + ", " + enabled + ") failed", e);
++            return false;
++        }
++    }
++}
+diff --git a/src/com/android/settings/spa/app/appinfo/AppInfoSettings.kt b/src/com/android/settings/spa/app/appinfo/AppInfoSettings.kt
+index 78fb8df123b..67ab6684207 100644
+--- a/src/com/android/settings/spa/app/appinfo/AppInfoSettings.kt
++++ b/src/com/android/settings/spa/app/appinfo/AppInfoSettings.kt
+@@ -171,6 +171,7 @@ private fun AppInfoSettings(packageInfoPresenter: PackageInfoPresenter) {
+             AlarmsAndRemindersAppListProvider.InfoPageEntryItem(app)
+             WriteSystemPreferencesAppListProvider.InfoPageEntryItem(app)
+             Enable16KbAppCompatPreference(app)
++            P8AppControlPreference(app)
+         }
+ 
+         Category(title = stringResource(R.string.app_install_details_group_title)) {
+diff --git a/src/com/android/settings/spa/app/appinfo/P8AppControlPreference.kt b/src/com/android/settings/spa/app/appinfo/P8AppControlPreference.kt
+new file mode 100644
+index 00000000000..ab08b0aaafc
+--- /dev/null
++++ b/src/com/android/settings/spa/app/appinfo/P8AppControlPreference.kt
+@@ -0,0 +1,63 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.spa.app.appinfo
++
++import android.content.ActivityNotFoundException
++import android.content.ComponentName
++import android.content.Intent
++import android.content.pm.ApplicationInfo
++import android.util.Log
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import com.android.settings.R
++import com.android.settingslib.spa.widget.preference.Preference
++import com.android.settingslib.spa.widget.preference.PreferenceModel
++
++private const val TAG = "P8AppControlPref"
++private const val TARGET_PACKAGE = "com.android.permissioncontroller"
++private const val TARGET_ACTIVITY =
++    "com.android.permissioncontroller.p8.P8AppControlActivity"
++private const val EXTRA_PACKAGE_NAME = "package_name"
++
++/**
++ * SPA app info entry that opens the P8 background and autostart controls sheet for this app.
++ * Only third-party apps are managed by the P8 startup policy.
++ */
++@Composable
++fun P8AppControlPreference(app: ApplicationInfo) {
++    if (!isThirdParty(app)) return
++    val context = LocalContext.current
++    Preference(object : PreferenceModel {
++        override val title = context.getString(R.string.p8_app_control_app_info_title)
++        override val summary = { context.getString(R.string.p8_app_control_app_info_summary) }
++        override val onClick: () -> Unit = {
++            val intent = Intent().apply {
++                component = ComponentName(TARGET_PACKAGE, TARGET_ACTIVITY)
++                putExtra(EXTRA_PACKAGE_NAME, app.packageName)
++            }
++            try {
++                context.startActivity(intent)
++            } catch (e: ActivityNotFoundException) {
++                Log.w(TAG, "P8AppControl activity not found", e)
++            }
++        }
++    })
++}
++
++private fun isThirdParty(app: ApplicationInfo): Boolean =
++    (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0
+-- 
+2.53.0
+

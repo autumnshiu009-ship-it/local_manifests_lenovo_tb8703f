@@ -1,0 +1,117 @@
+From 857cd74da98bbbf1d30bf13b191810eac36a43ff Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 19 Dec 2026 06:39:41 +0800
+Subject: [PATCH] p8-build89: power-libperfmgr: honor FIXED_PERFORMANCE with
+ screen-off fallback
+
+Handle FIXED_PERFORMANCE, DISPLAY_INACTIVE and DEVICE_IDLE explicitly in
+the AIDL Power HAL so the high performance hint is applied only while the
+display is active and the device is not idle, and re-evaluated whenever
+the display or idle state changes.
+
+This lets powerhint.json drop CPU/GPU back to the low-power corners on
+screen-off while restoring the high performance profile on screen-on.
+
+Change-Id: I22171dada72477cee2e3c7255db4f631f5e2c242
+---
+ power-libperfmgr/aidl/Power.cpp | 41 +++++++++++++++++++++++++++------
+ power-libperfmgr/aidl/Power.h   |  4 ++++
+ 2 files changed, 38 insertions(+), 7 deletions(-)
+
+diff --git a/power-libperfmgr/aidl/Power.cpp b/power-libperfmgr/aidl/Power.cpp
+index 067f17a..4257077 100644
+--- a/power-libperfmgr/aidl/Power.cpp
++++ b/power-libperfmgr/aidl/Power.cpp
+@@ -54,7 +54,10 @@ extern bool setDeviceSpecificMode(Mode type, bool enabled);
+ 
+ Power::Power()
+     : mInteractionHandler(nullptr),
+-      mSustainedPerfModeOn(false) {
++      mSustainedPerfModeOn(false),
++      mFixedPerfModeOn(false),
++      mDisplayInactive(false),
++      mDeviceIdle(false) {
+     mInteractionHandler = std::make_unique<InteractionHandler>();
+     mInteractionHandler->Init();
+ 
+@@ -101,6 +104,28 @@ ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
+             }
+             mSustainedPerfModeOn = true;
+             break;
++        case Mode::FIXED_PERFORMANCE:
++            mFixedPerfModeOn = enabled;
++            updateFixedPerformanceMode();
++            break;
++        case Mode::DEVICE_IDLE:
++            mDeviceIdle = enabled;
++            if (enabled) {
++                HintManager::GetInstance()->DoHint("DEVICE_IDLE");
++            } else {
++                HintManager::GetInstance()->EndHint("DEVICE_IDLE");
++            }
++            updateFixedPerformanceMode();
++            break;
++        case Mode::DISPLAY_INACTIVE:
++            mDisplayInactive = enabled;
++            if (enabled) {
++                HintManager::GetInstance()->DoHint("DISPLAY_INACTIVE");
++            } else {
++                HintManager::GetInstance()->EndHint("DISPLAY_INACTIVE");
++            }
++            updateFixedPerformanceMode();
++            break;
+         case Mode::LAUNCH:
+             if (mSustainedPerfModeOn) {
+                 break;
+@@ -108,16 +133,10 @@ ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
+             [[fallthrough]];
+         case Mode::DOUBLE_TAP_TO_WAKE:
+             [[fallthrough]];
+-        case Mode::FIXED_PERFORMANCE:
+-            [[fallthrough]];
+         case Mode::EXPENSIVE_RENDERING:
+             [[fallthrough]];
+         case Mode::INTERACTIVE:
+             [[fallthrough]];
+-        case Mode::DEVICE_IDLE:
+-            [[fallthrough]];
+-        case Mode::DISPLAY_INACTIVE:
+-            [[fallthrough]];
+         case Mode::AUDIO_STREAMING_LOW_LATENCY:
+             [[fallthrough]];
+         case Mode::GAME_LOADING:
+@@ -134,6 +153,14 @@ ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
+     return ndk::ScopedAStatus::ok();
+ }
+ 
++void Power::updateFixedPerformanceMode() {
++    if (mFixedPerfModeOn && !mDisplayInactive && !mDeviceIdle) {
++        HintManager::GetInstance()->DoHint("FIXED_PERFORMANCE");
++    } else {
++        HintManager::GetInstance()->EndHint("FIXED_PERFORMANCE");
++    }
++}
++
+ ndk::ScopedAStatus Power::isModeSupported(Mode type, bool *_aidl_return) {
+     if (isDeviceSpecificModeSupported(type, _aidl_return)) {
+         return ndk::ScopedAStatus::ok();
+diff --git a/power-libperfmgr/aidl/Power.h b/power-libperfmgr/aidl/Power.h
+index 2c7538f..ae03ef6 100644
+--- a/power-libperfmgr/aidl/Power.h
++++ b/power-libperfmgr/aidl/Power.h
+@@ -62,8 +62,12 @@ class Power : public ::aidl::android::hardware::power::BnPower {
+ 
+   private:
+     void initSupportStatus();
++    void updateFixedPerformanceMode();
+     std::unique_ptr<InteractionHandler> mInteractionHandler;
+     std::atomic<bool> mSustainedPerfModeOn;
++    std::atomic<bool> mFixedPerfModeOn;
++    std::atomic<bool> mDisplayInactive;
++    std::atomic<bool> mDeviceIdle;
+     int32_t mServiceVersion;
+     SupportInfo mSupportInfo;
+ };
+-- 
+2.53.0
+
