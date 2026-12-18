@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply the 27 LineageOS 22.2 upstream repo patches (14 repos) required for Lenovo P8 (TB-8703F / TB-8703N).
+# Apply the 28 LineageOS 22.2 upstream repo patches (14 repos) required for Lenovo P8 (TB-8703F / TB-8703N).
 # Usage: ./apply-patches.sh [/path/to/lineage-22.2-src] [--check]
 set -euo pipefail
 
@@ -84,4 +84,4 @@ for entry in "${MAP[@]}"; do
     TMP_INDEX=""
   fi
 done
-echo "All 14 upstream repos (27 patches) processed cleanly."
+echo "All 14 upstream repos (28 patches) processed cleanly."

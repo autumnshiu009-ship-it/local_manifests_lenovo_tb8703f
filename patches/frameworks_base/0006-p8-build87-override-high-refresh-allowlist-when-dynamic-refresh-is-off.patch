@@ -1,0 +1,154 @@
+From 85b22cbaaaaa9d52fc5c151281f8cfd77d4caa3e Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Fri, 18 Dec 2026 08:04:27 +0800
+Subject: [PATCH] p8-build87: override high refresh allowlist when dynamic
+ refresh is off
+
+When Smooth display (high refresh) is on and Dynamic refresh rate is off,
+Settings writes min_refresh_rate above 60Hz to lock 90Hz. Bypass the
+per-app high refresh allowlist and the soft cold-start/IME 60Hz caps in
+P8DisplayPolicy in that state so every application stays at 90Hz. Thermal
+throttling at MODERATE or worse still caps to 60Hz. Observe
+PEAK_REFRESH_RATE and MIN_REFRESH_RATE changes.
+
+Change-Id: I7f4e0b1c2d3a4b5c6d7e8f9012345678abcdef01
+---
+ .../android/server/wm/P8DisplayPolicy.java    | 54 +++++++++++++++----
+ 1 file changed, 43 insertions(+), 11 deletions(-)
+
+diff --git a/services/core/java/com/android/server/wm/P8DisplayPolicy.java b/services/core/java/com/android/server/wm/P8DisplayPolicy.java
+index e6022d4b5c2b..4678b5bb6a9e 100644
+--- a/services/core/java/com/android/server/wm/P8DisplayPolicy.java
++++ b/services/core/java/com/android/server/wm/P8DisplayPolicy.java
+@@ -51,9 +51,11 @@ import java.util.List;
+  * High refresh rate (90Hz) is allowed by default only for the current home, SystemUI and
+  * Settings, plus packages listed in {@link #KEY_HIGH_REFRESH_ALLOWLIST}. Other application
+  * activity windows are capped to 60Hz, while non-activity windows (Taskbar, overlays, wallpaper,
+- * system bars, ...) stay neutral so they cannot lock the display to 60Hz on their own. Every
+- * window falls back to 60Hz while the IME is visible, during the cold-start/transition window,
+- * or when thermal status reaches MODERATE or worse.
++ * system bars, ...) stay neutral so they cannot lock the display to 60Hz on their own. When the
++ * user enables high refresh (Smooth display) and disables dynamic refresh rate, the min refresh
++ * rate setting pins the display above 60Hz: the per-app allowlist and the soft IME/cold-start
++ * caps are bypassed so all applications stay at 90Hz. Thermal status reaching MODERATE or worse
++ * still caps every window to 60Hz.
+  *
+  * Render resolution scaling has three levels (80% default, 70% performance, 100% native) for
+  * managed apps. Hard-exempt core packages always stay at 100%. Overrides are stored in
+@@ -118,6 +120,7 @@ final class P8DisplayPolicy {
+     private volatile String mDefaultHomePackage;
+     private volatile String mDefaultImePackage;
+     private volatile boolean mThermalThrottle60Hz;
++    private volatile boolean mForceHighRefreshForAllApps;
+     private volatile long mColdStartUntilUptimeMs;
+ 
+     private ContentObserver mSettingsObserver;
+@@ -140,6 +143,8 @@ final class P8DisplayPolicy {
+         final Uri highRefreshUri = Settings.Secure.getUriFor(KEY_HIGH_REFRESH_ALLOWLIST);
+         final Uri renderScaleUri = Settings.Secure.getUriFor(KEY_RENDER_SCALE_OVERRIDES);
+         final Uri defaultImeUri = Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD);
++        final Uri peakRefreshUri = Settings.System.getUriFor(Settings.System.PEAK_REFRESH_RATE);
++        final Uri minRefreshUri = Settings.System.getUriFor(Settings.System.MIN_REFRESH_RATE);
+ 
+         mSettingsObserver = new ContentObserver(handler) {
+             @Override
+@@ -152,6 +157,7 @@ final class P8DisplayPolicy {
+                 if (uri == null) {
+                     loadHighRefreshAllowlist();
+                     loadRenderScaleOverrides();
++                    loadRefreshRateOverride();
+                     refreshDefaultIme();
+                     requestTraversalFromBackground();
+                     return;
+@@ -163,6 +169,9 @@ final class P8DisplayPolicy {
+                     loadRenderScaleOverrides();
+                 } else if (defaultImeUri.equals(uri)) {
+                     refreshDefaultIme();
++                } else if (peakRefreshUri.equals(uri) || minRefreshUri.equals(uri)) {
++                    loadRefreshRateOverride();
++                    requestTraversalFromBackground();
+                 }
+             }
+         };
+@@ -172,6 +181,10 @@ final class P8DisplayPolicy {
+                 UserHandle.USER_ALL);
+         resolver.registerContentObserver(defaultImeUri, false, mSettingsObserver,
+                 UserHandle.USER_ALL);
++        resolver.registerContentObserver(peakRefreshUri, false, mSettingsObserver,
++                UserHandle.USER_ALL);
++        resolver.registerContentObserver(minRefreshUri, false, mSettingsObserver,
++                UserHandle.USER_ALL);
+ 
+         mPackageMonitor = new PackageMonitor() {
+             @Override
+@@ -193,6 +206,7 @@ final class P8DisplayPolicy {
+ 
+         loadHighRefreshAllowlist();
+         loadRenderScaleOverrides();
++        loadRefreshRateOverride();
+         refreshDynamicPackages();
+         rebuildManagedPackages();
+ 
+@@ -268,6 +282,18 @@ final class P8DisplayPolicy {
+         mRenderScaleOverrides = overrides;
+     }
+ 
++    private void loadRefreshRateOverride() {
++        final ContentResolver resolver = mContext.getContentResolver();
++        final float peak = Settings.System.getFloatForUser(resolver,
++                Settings.System.PEAK_REFRESH_RATE, -1f, UserHandle.USER_SYSTEM);
++        final float min = Settings.System.getFloatForUser(resolver,
++                Settings.System.MIN_REFRESH_RATE, 0f, UserHandle.USER_SYSTEM);
++        final boolean highRefreshEnabled = peak <= 0f || Float.isInfinite(peak)
++                || peak > LOW_REFRESH_RATE + 0.5f;
++        final boolean dynamicOff = min > LOW_REFRESH_RATE + 0.5f;
++        mForceHighRefreshForAllApps = highRefreshEnabled && dynamicOff;
++    }
++
+     private void refreshDynamicPackages() {
+         refreshDefaultHome();
+         refreshDefaultIme();
+@@ -461,16 +487,25 @@ final class P8DisplayPolicy {
+     /**
+      * Returns true when the window must be capped to 60Hz.
+      *
+-     * Global throttles (thermal, cold-start window, visible IME) apply to every window so the
+-     * whole display is capped to 60Hz. The per-app allowlist otherwise only applies to real
+-     * application activity windows: non-activity windows (Taskbar, overlays, wallpaper, system
+-     * bars, ...) are handled neutrally through {@link #shouldIgnoreWindowRefreshRequest} so they
+-     * cannot lock an allowed app to 60Hz on their own.
++     * Thermal throttling applies to every window so the whole display is capped to 60Hz. When
++     * high refresh is enabled and dynamic refresh rate is off, every application is locked at
++     * 90Hz and both the per-app allowlist and the soft cold-start/IME caps are bypassed. In all
++     * other modes the cold-start window and visible IME cap every window to 60Hz, and the
++     * per-app allowlist applies to real application activity windows: non-activity windows
++     * (Taskbar, overlays, wallpaper, system bars, ...) are handled neutrally through
++     * {@link #shouldIgnoreWindowRefreshRequest} so they cannot lock an allowed app to 60Hz on
++     * their own.
+      */
+     boolean shouldCapTo60Hz(WindowState w, DisplayContent dc) {
+         if (mThermalThrottle60Hz) {
+             return true;
+         }
++        if (w == null) {
++            return false;
++        }
++        if (mForceHighRefreshForAllApps) {
++            return false;
++        }
+         if (SystemClock.uptimeMillis() < mColdStartUntilUptimeMs) {
+             return true;
+         }
+@@ -480,9 +515,6 @@ final class P8DisplayPolicy {
+                 return true;
+             }
+         }
+-        if (w == null) {
+-            return false;
+-        }
+ 
+         final String packageName = w.getOwningPackage();
+         if (isHighRefreshAllowedWindow(w, packageName)) {
+-- 
+2.53.0
+
