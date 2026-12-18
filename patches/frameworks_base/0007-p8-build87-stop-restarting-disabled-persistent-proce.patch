@@ -1,0 +1,191 @@
+From 0b54f44ecdfdcb6799a932ef7886211dc589794c Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Fri, 18 Dec 2026 16:13:00 +0800
+Subject: [PATCH] p8-build87: stop restarting disabled persistent processes
+
+A persistent process could keep being restarted even after all of its
+persistent packages were disabled for the user (for example
+com.android.phone via pm disable-user on the APQ8053 Wi-Fi build).
+Teach ActivityManagerService/ProcessList to treat such a process as
+non-persistent for cleanup, killing and restart decisions, drop it from
+mPersistentStartingProcesses, and exclude disabled packages from the
+persistent app list in ComputerEngine.
+
+Change-Id: Id2e42265303e4b4cd6c7f1322c75cbbdd6cac525
+---
+ .../server/am/ActivityManagerService.java     | 49 +++++++++++++++++--
+ .../com/android/server/am/ProcessList.java    | 12 +++--
+ .../com/android/server/pm/ComputerEngine.java |  5 +-
+ 3 files changed, 56 insertions(+), 10 deletions(-)
+
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+index a749bcc77eb1..89c1da673038 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -463,6 +463,8 @@ import com.android.server.pm.SaferIntentUtils;
+ import com.android.server.pm.UserManagerInternal;
+ import com.android.server.pm.permission.PermissionManagerServiceInternal;
+ import com.android.server.pm.pkg.AndroidPackage;
++import com.android.server.pm.pkg.PackageStateInternal;
++import com.android.server.pm.pkg.PackageUserStateUtils;
+ import com.android.server.pm.pkg.SELinuxUtil;
+ import com.android.server.power.stats.BatteryStatsImpl;
+ import com.android.server.sdksandbox.SdkSandboxManagerLocal;
+@@ -6955,6 +6957,38 @@ public class ActivityManagerService extends IActivityManager.Stub
+         return mPackageManagerInt;
+     }
+ 
++    /**
++     * P8/P0-2: A persistent process is no longer effectively persistent if every persistent
++     * package it belongs to has been disabled for its user (for example via
++     * {@code pm disable-user}). Such a process may be killed and must not be auto-restarted.
++     */
++    boolean isPersistentProcessDisabled(ProcessRecord app) {
++        if (!app.isPersistent() || app.isolated) {
++            return false;
++        }
++        final PackageManagerInternal pm = getPackageManagerInternal();
++        final List<AndroidPackage> packages = pm.getPackagesForAppId(
++                UserHandle.getAppId(app.uid));
++        boolean hasPersistentPackage = false;
++        for (int i = packages.size() - 1; i >= 0; i--) {
++            final AndroidPackage pkg = packages.get(i);
++            if (!pkg.isPersistent()) {
++                continue;
++            }
++            hasPersistentPackage = true;
++            final PackageStateInternal ps = pm.getPackageStateInternal(pkg.getPackageName());
++            if (ps == null) {
++                // Conservatively preserve the default persistent behavior.
++                return false;
++            }
++            if (PackageUserStateUtils.isPackageEnabled(
++                    ps.getUserStateOrDefault(app.userId), pkg)) {
++                return false;
++            }
++        }
++        return hasPersistentPackage;
++    }
++
+     private PermissionManagerServiceInternal getPermissionManagerInternal() {
+         // Intentionally hold no locks: in case of race conditions, the mPermissionManagerInt will
+         // be set to the same value anyway.
+@@ -13483,6 +13517,7 @@ public class ActivityManagerService extends IActivityManager.Stub
+     final boolean cleanUpApplicationRecordLocked(ProcessRecord app, int pid,
+             boolean restarting, boolean allowRestart, int index, boolean replacingPid,
+             boolean fromBinderDied) {
++        final boolean persistentDisabled = isPersistentProcessDisabled(app);
+         boolean restart;
+         synchronized (mProcLock) {
+             if (index >= 0) {
+@@ -13492,7 +13527,8 @@ public class ActivityManagerService extends IActivityManager.Stub
+ 
+             // We don't want to unlinkDeathRecipient immediately, if it's not called from binder
+             // and it's not isolated, as we'd need the signal to bookkeeping the dying process list.
+-            restart = app.onCleanupApplicationRecordLSP(mProcessStats, allowRestart,
++            restart = app.onCleanupApplicationRecordLSP(mProcessStats,
++                    allowRestart && !persistentDisabled,
+                     fromBinderDied || app.isolated /* unlinkDeath */);
+ 
+             // Cancel pending frozen task and clean up frozen record if there is any.
+@@ -13501,7 +13537,7 @@ public class ActivityManagerService extends IActivityManager.Stub
+         mAppProfiler.onCleanupApplicationRecordLocked(app);
+         mBroadcastQueue.onApplicationCleanupLocked(app);
+         clearProcessForegroundLocked(app);
+-        mServices.killServicesLocked(app, allowRestart);
++        mServices.killServicesLocked(app, allowRestart && !persistentDisabled);
+         mPhantomProcessList.onAppDied(pid);
+ 
+         // If the app is undergoing backup, tell the backup manager about it
+@@ -13538,13 +13574,16 @@ public class ActivityManagerService extends IActivityManager.Stub
+             return false;
+         }
+ 
+-        if (!app.isPersistent() || app.isolated) {
++        if (!app.isPersistent() || app.isolated || persistentDisabled) {
+             if (DEBUG_PROCESSES || DEBUG_CLEANUP) Slog.v(TAG_CLEANUP,
+                     "Removing non-persistent process during cleanup: " + app);
+             if (!replacingPid) {
+                 mProcessList.removeProcessNameLocked(app.processName, app.uid, app);
+             }
+             mAtmInternal.clearHeavyWeightProcessIfEquals(app.getWindowProcessController());
++            if (persistentDisabled) {
++                mPersistentStartingProcesses.remove(app);
++            }
+         } else if (!app.isRemoved()) {
+             // This app is persistent, so we need to keep its record around.
+             // If it is not already on the pending app list, add it there
+@@ -13561,7 +13600,7 @@ public class ActivityManagerService extends IActivityManager.Stub
+         mAtmInternal.onCleanUpApplicationRecord(app.getWindowProcessController());
+         mProcessList.noteProcessDiedLocked(app);
+ 
+-        if (restart && allowRestart && !app.isolated) {
++        if (restart && allowRestart && !app.isolated && !persistentDisabled) {
+             // We have components that still need to be running in the
+             // process, so re-launch it.
+             if (index < 0) {
+@@ -15806,7 +15845,7 @@ public class ActivityManagerService extends IActivityManager.Stub
+                         false /* fromBinderDied */);
+                 mProcessList.mRemovedProcesses.remove(i);
+ 
+-                if (app.isPersistent()) {
++                if (app.isPersistent() && !isPersistentProcessDisabled(app)) {
+                     addAppLocked(app.info, null, false, null /* ABI override */,
+                             ZYGOTE_POLICY_FLAG_BATCH_LAUNCH);
+                     app.mProfile.addHostingComponentType(HOSTING_COMPONENT_TYPE_PERSISTENT);
+diff --git a/services/core/java/com/android/server/am/ProcessList.java b/services/core/java/com/android/server/am/ProcessList.java
+index 70febcd63455..0c4e077d6d34 100644
+--- a/services/core/java/com/android/server/am/ProcessList.java
++++ b/services/core/java/com/android/server/am/ProcessList.java
+@@ -3072,8 +3072,10 @@ public final class ProcessList {
+             final int NA = apps.size();
+             for (int ia = 0; ia < NA; ia++) {
+                 ProcessRecord app = apps.valueAt(ia);
+-                if (app.isPersistent() && !evenPersistent) {
+-                    // we don't kill persistent processes
++                if (app.isPersistent() && !evenPersistent
++                        && !mService.isPersistentProcessDisabled(app)) {
++                    // we don't kill persistent processes unless all their persistent packages
++                    // have been disabled for the user (P8/P0-2: lets pm disable-user stop them)
+                     continue;
+                 }
+                 if (app.isRemoved()) {
+@@ -3228,7 +3230,8 @@ public final class ProcessList {
+                 }
+             }
+             boolean willRestart = false;
+-            if (app.isPersistent() && !app.isolated) {
++            if (app.isPersistent() && !app.isolated
++                    && !mService.isPersistentProcessDisabled(app)) {
+                 if (!callerWillRestart) {
+                     willRestart = true;
+                 } else {
+@@ -5503,7 +5506,8 @@ public final class ProcessList {
+             // We don't allow restart with this ProcessRecord now,
+             // because we have created a new one already.
+             // If it's persistent, add the successor to mPersistentStartingProcesses
+-            if (app.isPersistent() && !app.isRemoved()) {
++            if (app.isPersistent() && !app.isRemoved()
++                    && !mService.isPersistentProcessDisabled(app)) {
+                 if (mService.mPersistentStartingProcesses.indexOf(app.mSuccessor) < 0) {
+                     mService.mPersistentStartingProcesses.add(app.mSuccessor);
+                 }
+diff --git a/services/core/java/com/android/server/pm/ComputerEngine.java b/services/core/java/com/android/server/pm/ComputerEngine.java
+index d321b767be4f..aac9f0132549 100644
+--- a/services/core/java/com/android/server/pm/ComputerEngine.java
++++ b/services/core/java/com/android/server/pm/ComputerEngine.java
+@@ -5683,7 +5683,10 @@ public class ComputerEngine implements Computer {
+                     && (!safeMode || packageState.isSystem())
+                     && (matchesUnaware || matchesAware)) {
+                 PackageStateInternal ps = mSettings.getPackage(p.getPackageName());
+-                if (ps != null) {
++                // P8/P0-2: never auto-start a persistent package that is disabled for this user
++                // (e.g. `pm disable-user`), otherwise disabling it has no effect across reboots.
++                if (ps != null && PackageUserStateUtils.isPackageEnabled(
++                        ps.getUserStateOrDefault(userId), p)) {
+                     ApplicationInfo ai = PackageInfoUtils.generateApplicationInfo(p, flags,
+                             ps.getUserStateOrDefault(userId), userId, ps);
+                     if (ai != null) {
+-- 
+2.53.0
+

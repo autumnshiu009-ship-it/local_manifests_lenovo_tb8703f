@@ -7,7 +7,7 @@
 - **蓝牙音频 HAL 修复（build81）**：HIDL audio service 不再初始化 `/dev/vndbinder`（Android 15 共享 `ProcessState` 单例会劫持 `libbinder_ndk`），恢复 AIDL Bluetooth Audio Provider 注册与 A2DP（LDAC 96 kHz/32-bit 实测）
 - **原厂 Dolby DAP + P8Dolby 与音频/显示修复（build78/80）**：恢复原厂 P8 DAX3 20 段调音与 `-6 dB` 扬声器上限，内置常驻 `P8Dolby` 并挂入设置声音入口（build87 起界面重做为与 LineageOS 设置一致的 Material 3 风格：动态取色、卡片与整行开关、Material Slider 20 段均衡器与预设下拉）；耳机/扬声器共用 HPH 功放时保持耳机输出并加入 1.2 秒插孔断开去抖；`debug.sf.force_client_composition` 修复下拉通知栏分块闪烁
 - **Android 15 / LineageOS 22.2**（Linux 4.9.337，Clang 19 编译，`CONFIG_CC_STACKPROTECTOR_STRONG=y` 强栈保护）
-- **8703F / 8703N 双机型统一兼容**：完整保留双设备树与 8703N 电话/短信/LTE/IMS/CNE/DPM/IPA 组件，通过 `move_files.sh`、`init_msm8953` 与 `init.p8.rc` 按 `ro.boot.baseband=apq/msm` 自动区分（8703F 保持零 `ALLOW_DATA` 重试）
+- **8703F / 8703N 双机型统一兼容**：完整保留双设备树与 8703N 电话/短信/LTE/IMS/CNE/DPM/IPA 组件，通过 `move_files.sh`、`init_msm8953` 与 `init.p8.rc` 按 `ro.boot.baseband=apq/msm` 自动区分（8703F 保持零 `ALLOW_DATA` 重试）；build87 起 APQ8053（Wi-Fi 版）首次开机停用未使用蜂窝/IMS/CNE/DPM 包（不删除，LTE 版不受影响）、释放 106 MiB modem 保留内存并禁止已禁用持久化进程自动重启，相机守护进程随相机 provider 按需启停
 - **内核内置 KernelSU-Next 4.9.337 Root**：内置 `KernelSU-Next v3.4.2-legacy`（UAPI 5，Manual Hook，修复 Linux 4.9 `avc_ss_reset` `seqno=0` 缓存失效隐患，`SELinux Enforcing` 0 AVC 拒绝），预置官方 Manager v3.4.2 用户应用
 - **内置 Android 15 原生网络定位与 GPS 修复**：新增开源系统特权服务 `P8NetworkLocation`（`gs-loc-cn.apple.com` 多 Wi-Fi BSSID 加权室内定位 ~21 m + `BigDataCloud` 中文逆地理编码与 IP 兜底，零 GMS / 零 API Key），并修复 P8 2016 基带 `GPS_LOCK=0`、`XTRA2`（`xtra2.bin` + `XTRA_VERSION_CHECK=2`）、`ntp.aliyun.com` 与 `supl.qxwz.com`
 - **真 60 Hz ↔ 90 Hz 动态双刷新率切换**：内核 MDSS VFP DFPS + splash 阶段冷锁 DSI PLL + HWC 2.1 双物理模式 + 1.2 秒静止降 60 Hz / 1.2 秒触控升 90 Hz / 1 秒物理降频防抖（消除抖音短视频 60↔90 频闪）+ 设置「流畅画面」开关；build83 起忽略第三方应用悬浮窗（`TYPE_APPLICATION_OVERLAY`）重绘对空闲计时器的重置，Scene 悬浮窗常驻时静止仍可降 60 Hz；无触控 1.2 秒后即使视频类应用持续按 vsync 重绘（如 Bilibili 播放）也会进入空闲降 60 Hz（显式帧率投票优先）；build84 在 设置→显示 新增「动态刷新率」开关（开启：自动 60↔90 Hz；关闭：锁定 90 Hz；关闭「流畅画面」时固定 60 Hz 且开关置灰不可用）
@@ -28,7 +28,7 @@
 | `vendor/lenovo/TB8703N` | [android_vendor_lenovo_TB8703N](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_TB8703N) |
 | `vendor/lenovo/msm8953-common` | [android_vendor_lenovo_msm8953-common](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_msm8953-common) |
 
-另有 28 个极简上游补丁（覆盖 14 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`packages/modules/Permission`、`system/libhidl`、`vendor/lineage`）。
+另有 29 个极简上游补丁（覆盖 14 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`packages/modules/Permission`、`system/libhidl`、`vendor/lineage`）。
 
 ---
 
@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/autumnshiu009-ship-it/local_manifes
 repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 ```
 
-### 2. 应用 28 个上游补丁
+### 2. 应用 29 个上游补丁
 ```bash
 git clone https://github.com/autumnshiu009-ship-it/local_manifests_lenovo_tb8703f.git /tmp/p8-manifest
 /tmp/p8-manifest/apply-patches.sh "$PWD"
