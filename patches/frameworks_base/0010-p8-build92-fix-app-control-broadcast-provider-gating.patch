@@ -1,0 +1,677 @@
+From 82c03a568650ef18db2ac7d738b9bdae5ccb86c4 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sun, 20 Dec 2026 04:41:52 +0800
+Subject: [PATCH] p8-build92: fix app control broadcast/provider gating and
+ upgrade display refresh/scale policy
+
+Change-Id: I2725630d1ce6e38f158ef14a49331d3c0892dd17
+---
+ .../com/android/server/am/ActiveServices.java |   2 -
+ .../server/am/BroadcastQueueModernImpl.java   |  32 ++--
+ .../server/am/ContentProviderHelper.java      |  40 +++--
+ .../android/server/am/P8AppControlPolicy.java |  96 ++++++++--
+ .../com/android/server/wm/DisplayContent.java |   9 +-
+ .../android/server/wm/P8DisplayPolicy.java    | 166 ++++++++++++++----
+ 6 files changed, 253 insertions(+), 92 deletions(-)
+
+diff --git a/services/core/java/com/android/server/am/ActiveServices.java b/services/core/java/com/android/server/am/ActiveServices.java
+index 59a3cb30105f..562aabe57955 100644
+--- a/services/core/java/com/android/server/am/ActiveServices.java
++++ b/services/core/java/com/android/server/am/ActiveServices.java
+@@ -982,7 +982,6 @@ public final class ActiveServices {
+                 && serviceProc.getOnewayThread() != null && !serviceProc.isKilled();
+         final P8AppControlPolicy policy = mAm.mP8AppControlPolicy;
+         if (policy != null && !serviceRunning && callingUid != r.appInfo.uid
+-                && !UserHandle.isSameApp(callingUid, r.appInfo.uid)
+                 && !policy.isChainStartAllowed(callingUid,
+                         callerApp != null ? callerApp.info : null, r.appInfo)) {
+             Slog.i(P8AppControlPolicy.TAG, "block chainstart service "
+@@ -4196,7 +4195,6 @@ public final class ActiveServices {
+                 && serviceProc.getOnewayThread() != null && !serviceProc.isKilled();
+         final P8AppControlPolicy policy = mAm.mP8AppControlPolicy;
+         if (policy != null && !serviceRunning && callingUid != s.appInfo.uid
+-                && !UserHandle.isSameApp(callingUid, s.appInfo.uid)
+                 && !policy.isChainStartAllowed(callingUid, callerApp.info, s.appInfo)) {
+             Slog.i(P8AppControlPolicy.TAG, "block chainstart service bind "
+                     + s.shortInstanceName + " from uid " + callingUid);
+diff --git a/services/core/java/com/android/server/am/BroadcastQueueModernImpl.java b/services/core/java/com/android/server/am/BroadcastQueueModernImpl.java
+index 354d6042b4eb..3ebca2b14c84 100644
+--- a/services/core/java/com/android/server/am/BroadcastQueueModernImpl.java
++++ b/services/core/java/com/android/server/am/BroadcastQueueModernImpl.java
+@@ -1009,16 +1009,30 @@ class BroadcastQueueModernImpl extends BroadcastQueue {
+                 mService.getProcessRecordLocked(queue.processName, queue.uid);
+         final boolean targetRunning = targetProc != null && targetProc.getOnewayThread() != null
+                 && !targetProc.isKilled();
++        final boolean isActivityCapable = (r.options != null
++                && r.options.getTemporaryAppAllowlistDuration() > 0);
+         final P8AppControlPolicy policy = mService.mP8AppControlPolicy;
+         if (policy != null && !targetRunning
+-                && !UserHandle.isSameApp(r.callingUid, queue.uid)
+-                && !policy.isAutoStartAllowed(info)) {
+-            Slog.i(P8AppControlPolicy.TAG, "block autostart broadcast "
+-                    + info.packageName + " from uid " + r.callingUid);
+-            mRunningColdStart = null;
+-            finishReceiverActiveLocked(queue, BroadcastRecord.DELIVERY_SKIPPED,
+-                    "P8AppControl autostart denied");
+-            return true;
++                && !isActivityCapable
++                && r.callingUid != queue.uid) {
++            final boolean allowed;
++            final String reason;
++            if (r.callingUid < Process.FIRST_APPLICATION_UID) {
++                allowed = policy.isAutoStartAllowed(info);
++                reason = "autostart";
++            } else {
++                allowed = policy.isChainStartAllowed(
++                        r.callingUid, r.callerApp != null ? r.callerApp.info : null, info);
++                reason = "chainstart";
++            }
++            if (!allowed) {
++                Slog.i(P8AppControlPolicy.TAG, "block " + reason + " broadcast "
++                        + info.packageName + " from uid " + r.callingUid);
++                mRunningColdStart = null;
++                finishReceiverActiveLocked(queue, BroadcastRecord.DELIVERY_SKIPPED,
++                        "P8AppControl " + reason + " denied");
++                return true;
++            }
+         }
+ 
+         queue.setActiveWasStopped(info.isStopped());
+@@ -1027,8 +1041,6 @@ class BroadcastQueueModernImpl extends BroadcastQueue {
+         final int intentFlags = r.intent.getFlags() | Intent.FLAG_FROM_BACKGROUND;
+         final HostingRecord hostingRecord = new HostingRecord(HostingRecord.HOSTING_TYPE_BROADCAST,
+                 component, r.intent.getAction(), r.getHostingRecordTriggerType());
+-        final boolean isActivityCapable = (r.options != null
+-                && r.options.getTemporaryAppAllowlistDuration() > 0);
+         final int zygotePolicyFlags = isActivityCapable ? ZYGOTE_POLICY_FLAG_LATENCY_SENSITIVE
+                 : ZYGOTE_POLICY_FLAG_EMPTY;
+         final boolean allowWhileBooting = (r.intent.getFlags()
+diff --git a/services/core/java/com/android/server/am/ContentProviderHelper.java b/services/core/java/com/android/server/am/ContentProviderHelper.java
+index 6a4921dbaadc..dc52bc79f3b7 100644
+--- a/services/core/java/com/android/server/am/ContentProviderHelper.java
++++ b/services/core/java/com/android/server/am/ContentProviderHelper.java
+@@ -507,6 +507,26 @@ public class ContentProviderHelper {
+                     final long origId = Binder.clearCallingIdentity();
+ 
+                     try {
++                        // Use existing process if already started
++                        checkTime(startTime, "getContentProviderImpl: looking for process record");
++                        ProcessRecord proc = mService.getProcessRecordLocked(
++                                cpi.processName, cpr.appInfo.uid);
++                        final IApplicationThread thread = proc != null ? proc.getThread() : null;
++                        final boolean targetRunning = proc != null && thread != null
++                                && !proc.isKilled();
++                        if (!targetRunning) {
++                            // The target process is not running: this would be a cold start.
++                            final P8AppControlPolicy policy = mService.mP8AppControlPolicy;
++                            if (policy != null && callingUid != cpi.applicationInfo.uid
++                                    && !policy.isChainStartAllowed(callingUid,
++                                            r != null ? r.info : null, cpi.applicationInfo)) {
++                                Slog.i(P8AppControlPolicy.TAG,
++                                        "block chainstart provider " + cpi.packageName
++                                                + " for " + name + " from uid " + callingUid);
++                                return null;
++                            }
++                        }
++
+                         if (!TextUtils.equals(cpr.appInfo.packageName, callingPackage)) {
+                             // Report component used since a content provider is being bound.
+                             mService.mUsageStatsService.reportEvent(
+@@ -525,13 +545,7 @@ public class ContentProviderHelper {
+                                     + cpr.appInfo.packageName + ": " + e);
+                         }
+ 
+-                        // Use existing process if already started
+-                        checkTime(startTime, "getContentProviderImpl: looking for process record");
+-                        ProcessRecord proc = mService.getProcessRecordLocked(
+-                                cpi.processName, cpr.appInfo.uid);
+-                        IApplicationThread thread;
+-                        if (proc != null && (thread = proc.getThread()) != null
+-                                && !proc.isKilled()) {
++                        if (targetRunning) {
+                             if (ActivityManagerDebugConfig.DEBUG_PROVIDER) {
+                                 Slog.d(TAG, "Installing in existing process " + proc);
+                             }
+@@ -554,18 +568,6 @@ public class ContentProviderHelper {
+                                     callingProcessState, proc.mState.getCurProcState(),
+                                     false, 0L);
+                         } else {
+-                            // The target process is not running: this would be a cold start.
+-                            final P8AppControlPolicy policy = mService.mP8AppControlPolicy;
+-                            if (policy != null && callingUid != cpi.applicationInfo.uid
+-                                    && !UserHandle.isSameApp(
+-                                            callingUid, cpi.applicationInfo.uid)
+-                                    && !policy.isChainStartAllowed(callingUid,
+-                                            r != null ? r.info : null, cpi.applicationInfo)) {
+-                                Slog.i(P8AppControlPolicy.TAG,
+-                                        "block chainstart provider " + cpi.packageName
+-                                                + " for " + name + " from uid " + callingUid);
+-                                return null;
+-                            }
+                             final boolean stopped = cpr.appInfo.isStopped();
+                             final int packageState = stopped
+                                     ? PROVIDER_ACQUISITION_EVENT_REPORTED__PACKAGE_STOPPED_STATE__PACKAGE_STATE_STOPPED
+diff --git a/services/core/java/com/android/server/am/P8AppControlPolicy.java b/services/core/java/com/android/server/am/P8AppControlPolicy.java
+index 64c09c7ffa77..6820906915d3 100644
+--- a/services/core/java/com/android/server/am/P8AppControlPolicy.java
++++ b/services/core/java/com/android/server/am/P8AppControlPolicy.java
+@@ -39,6 +39,7 @@ import com.android.internal.content.PackageMonitor;
+ import com.android.internal.os.BackgroundThread;
+ 
+ import java.util.List;
++import java.util.concurrent.ConcurrentHashMap;
+ 
+ /**
+  * Lenovo P8 app launch control policy.
+@@ -52,6 +53,7 @@ final class P8AppControlPolicy {
+     static final String TAG = "P8AppControl";
+     static final String KEY_AUTOSTART_ALLOWLIST = "p8_autostart_allowlist";
+     static final String KEY_CHAINSTART_ALLOWLIST = "p8_chainstart_allowlist";
++    private static final int MAX_UID_CACHE_SIZE = 512;
+ 
+     private final Context mContext;
+ 
+@@ -59,6 +61,9 @@ final class P8AppControlPolicy {
+     private volatile ArraySet<String> mAutoStartAllowlist = new ArraySet<>();
+     private volatile ArraySet<String> mChainStartAllowlist = new ArraySet<>();
+     private volatile ArraySet<String> mInputMethodPackages = new ArraySet<>();
++    // Bounded cache mapping calling UID -> whether all packages in that UID are third-party.
++    private final ConcurrentHashMap<Integer, Boolean> mThirdPartyUidCache =
++            new ConcurrentHashMap<>();
+ 
+     private ContentObserver mObserver;
+     private PackageMonitor mPackageMonitor;
+@@ -89,16 +94,22 @@ final class P8AppControlPolicy {
+         mPackageMonitor = new PackageMonitor() {
+             @Override
+             public void onPackageAdded(String packageName, int uid) {
++                mThirdPartyUidCache.clear();
+                 reloadInputMethodPackages();
+             }
+ 
+             @Override
+             public void onPackageRemoved(String packageName, int uid) {
++                mThirdPartyUidCache.clear();
+                 reloadInputMethodPackages();
++                if (!isReplacing() && packageName != null) {
++                    prunePackageFromSettings(packageName);
++                }
+             }
+ 
+             @Override
+             public void onPackageModified(String packageName) {
++                mThirdPartyUidCache.clear();
+                 reloadInputMethodPackages();
+             }
+         };
+@@ -126,21 +137,14 @@ final class P8AppControlPolicy {
+         if (isInputMethod(targetInfo.packageName)) {
+             return true;
+         }
+-        if (callingUid == targetInfo.uid
+-                || UserHandle.isSameApp(callingUid, targetInfo.uid)) {
++        if (callingUid == targetInfo.uid) {
+             return true;
+         }
+-        if (callerInfo == null) {
+-            callerInfo = resolveCallerInfo(callingUid);
+-        }
+-        if (callerInfo == null) {
+-            // Unknown caller: only core/system UIDs get the benefit of the doubt.
+-            return callingUid < Process.FIRST_APPLICATION_UID;
+-        }
+-        if (!isThirdPartyApp(callerInfo)) {
+-            return true;
+-        }
+-        if (callerInfo.uid == targetInfo.uid) {
++        if (callerInfo != null) {
++            if (!isThirdPartyApp(callerInfo)) {
++                return true;
++            }
++        } else if (!isThirdPartyUid(callingUid)) {
+             return true;
+         }
+         return mChainStartAllowlist.contains(targetInfo.packageName);
+@@ -180,22 +184,76 @@ final class P8AppControlPolicy {
+         mInputMethodPackages = packages;
+     }
+ 
+-    private static ApplicationInfo resolveCallerInfo(int callingUid) {
++    private void prunePackageFromSettings(String packageName) {
++        final ContentResolver resolver = mContext.getContentResolver();
++        prunePackageFromKey(resolver, KEY_AUTOSTART_ALLOWLIST, packageName);
++        prunePackageFromKey(resolver, KEY_CHAINSTART_ALLOWLIST, packageName);
++        prunePackageFromKey(resolver, P8OneMindManager.KEY_WHITELIST, packageName);
++    }
++
++    private static void prunePackageFromKey(ContentResolver resolver, String key,
++            String packageName) {
++        final String current = Settings.Secure.getStringForUser(
++                resolver, key, UserHandle.USER_SYSTEM);
++        if (current == null || current.isEmpty()) {
++            return;
++        }
++        final ArraySet<String> set = parseAllowlist(current);
++        if (!set.remove(packageName)) {
++            return;
++        }
++        final StringBuilder sb = new StringBuilder();
++        for (int i = 0; i < set.size(); i++) {
++            if (i > 0) {
++                sb.append(',');
++            }
++            sb.append(set.valueAt(i));
++        }
++        Settings.Secure.putStringForUser(
++                resolver, key, sb.toString(), UserHandle.USER_SYSTEM);
++    }
++
++    /**
++     * Returns {@code true} if {@code callingUid} should be treated as a third-party caller.
++     * For shared UIDs, returns {@code false} if any package in the UID is a system app.
++     */
++    private boolean isThirdPartyUid(int callingUid) {
+         if (callingUid < Process.FIRST_APPLICATION_UID) {
+-            return null;
++            return false;
++        }
++        final Boolean cached = mThirdPartyUidCache.get(callingUid);
++        if (cached != null) {
++            return cached;
+         }
+         final IPackageManager pm = AppGlobals.getPackageManager();
+         if (pm == null) {
+-            return null;
++            return true;
+         }
+         try {
+             final String[] packages = pm.getPackagesForUid(callingUid);
+             if (packages == null || packages.length == 0) {
+-                return null;
++                return true;
++            }
++            final int userId = UserHandle.getUserId(callingUid);
++            boolean isThirdParty = true;
++            for (int i = 0; i < packages.length; i++) {
++                final ApplicationInfo info = pm.getApplicationInfo(packages[i], 0, userId);
++                if (info == null) {
++                    // Cannot verify this shared-UID member; do not cache an unverified result.
++                    return true;
++                }
++                if (!isThirdPartyApp(info)) {
++                    isThirdParty = false;
++                    break;
++                }
++            }
++            if (mThirdPartyUidCache.size() >= MAX_UID_CACHE_SIZE) {
++                mThirdPartyUidCache.clear();
+             }
+-            return pm.getApplicationInfo(packages[0], 0, UserHandle.getUserId(callingUid));
++            mThirdPartyUidCache.put(callingUid, isThirdParty);
++            return isThirdParty;
+         } catch (RemoteException e) {
+-            return null;
++            return true;
+         }
+     }
+ 
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index 3dba5b423310..d66bc90469f9 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -1060,9 +1060,10 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+                             &&  mWmService.mPolicy.isKeyguardShowing())) {
+                     mTmpApplySurfaceChangesTransactionState.syswin = true;
+                 }
+-                float preferredRefreshRate = w.mAttrs.preferredRefreshRate;
++                final boolean isPinned = w.inPinnedWindowingMode();
++                float preferredRefreshRate = isPinned ? 0f : w.mAttrs.preferredRefreshRate;
+                 final P8DisplayPolicy p8DisplayPolicy = mWmService.mP8DisplayPolicy;
+-                if (p8DisplayPolicy != null) {
++                if (p8DisplayPolicy != null && !isPinned) {
+                     if (preferredRefreshRate > 60f
+                             && p8DisplayPolicy.shouldCapTo60Hz(w, this)) {
+                         preferredRefreshRate = 60f;
+@@ -1100,8 +1101,8 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+                             preferredMinRefreshRate;
+                 }
+ 
+-                final float preferredMaxRefreshRate = getDisplayPolicy().getRefreshRatePolicy()
+-                        .getPreferredMaxRefreshRate(w);
++                final float preferredMaxRefreshRate = isPinned ? 0f
++                        : getDisplayPolicy().getRefreshRatePolicy().getPreferredMaxRefreshRate(w);
+                 if (mTmpApplySurfaceChangesTransactionState.preferredMaxRefreshRate == 0
+                         && preferredMaxRefreshRate != 0) {
+                     mTmpApplySurfaceChangesTransactionState.preferredMaxRefreshRate =
+diff --git a/services/core/java/com/android/server/wm/P8DisplayPolicy.java b/services/core/java/com/android/server/wm/P8DisplayPolicy.java
+index 4678b5bb6a9e..1274654f6c3a 100644
+--- a/services/core/java/com/android/server/wm/P8DisplayPolicy.java
++++ b/services/core/java/com/android/server/wm/P8DisplayPolicy.java
+@@ -16,10 +16,12 @@
+ 
+ package com.android.server.wm;
+ 
++import android.content.BroadcastReceiver;
+ import android.content.ComponentName;
+ import android.content.ContentResolver;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.IntentFilter;
+ import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageManager;
+ import android.content.pm.PackageManagerInternal;
+@@ -30,7 +32,6 @@ import android.net.Uri;
+ import android.os.Handler;
+ import android.os.PowerManager;
+ import android.os.Process;
+-import android.os.SystemClock;
+ import android.os.UserHandle;
+ import android.provider.Settings;
+ import android.util.ArrayMap;
+@@ -48,17 +49,17 @@ import java.util.List;
+ /**
+  * Lenovo P8 display policy: dynamic 90Hz gating and per-app render resolution scaling.
+  *
+- * High refresh rate (90Hz) is allowed by default only for the current home, SystemUI and
++ * High refresh rate (90Hz) is allowed by default only for the current home, recents, SystemUI and
+  * Settings, plus packages listed in {@link #KEY_HIGH_REFRESH_ALLOWLIST}. Other application
+  * activity windows are capped to 60Hz, while non-activity windows (Taskbar, overlays, wallpaper,
+  * system bars, ...) stay neutral so they cannot lock the display to 60Hz on their own. When the
+  * user enables high refresh (Smooth display) and disables dynamic refresh rate, the min refresh
+- * rate setting pins the display above 60Hz: the per-app allowlist and the soft IME/cold-start
+- * caps are bypassed so all applications stay at 90Hz. Thermal status reaching MODERATE or worse
+- * still caps every window to 60Hz.
++ * rate setting pins the display above 60Hz: the per-app allowlist is bypassed so all applications
++ * stay at 90Hz. Thermal status reaching MODERATE or worse still caps every window to 60Hz.
+  *
+- * Render resolution scaling has three levels (80% default, 70% performance, 100% native) for
+- * managed apps. Hard-exempt core packages always stay at 100%. Overrides are stored in
++ * Render resolution scaling has three levels (100% native default for normal apps, 80% default
++ * for games, 70% performance) for managed apps. Hard-exempt core packages (including home,
++ * recents, IME, and WebView providers) always stay at 100%. Overrides are stored in
+  * {@link #KEY_RENDER_SCALE_OVERRIDES} as comma-separated {@code package=percent} entries.
+  *
+  * All settings snapshots are immutable after publication and read without taking a lock from
+@@ -70,12 +71,12 @@ final class P8DisplayPolicy {
+     static final String KEY_HIGH_REFRESH_ALLOWLIST = "p8_high_refresh_allowlist";
+     static final String KEY_RENDER_SCALE_OVERRIDES = "p8_render_scale_overrides";
+ 
+-    static final int DEFAULT_RENDER_SCALE_PERCENT = 80;
++    static final int DEFAULT_RENDER_SCALE_PERCENT = 100;
++    static final int DEFAULT_GAME_RENDER_SCALE_PERCENT = 80;
+     static final int RENDER_SCALE_70 = 70;
+     static final int RENDER_SCALE_80 = 80;
+     static final int RENDER_SCALE_100 = 100;
+ 
+-    private static final long COLD_START_WINDOW_MS = 1200L;
+     private static final float LOW_REFRESH_RATE = 60f;
+ 
+     private static final String PKG_SYSTEMUI = "com.android.systemui";
+@@ -108,33 +109,29 @@ final class P8DisplayPolicy {
+     private final WindowManagerService mWmService;
+     private final Context mContext;
+     private final Object mRebuildLock = new Object();
+-    private final Runnable mColdStartExpiredRunnable;
+ 
+     // Immutable snapshots, replaced as a whole and read without locking.
+     private volatile ArraySet<String> mHighRefreshAllowlist = new ArraySet<>();
+     private volatile ArrayMap<String, Integer> mRenderScaleOverrides = new ArrayMap<>();
+     private volatile ArraySet<String> mManagedPackages = new ArraySet<>();
++    private volatile ArraySet<String> mGamePackages = new ArraySet<>();
+     private volatile ArraySet<String> mWebViewPackages =
+             new ArraySet<>(Arrays.asList(DEFAULT_WEBVIEW_PACKAGES));
+ 
+     private volatile String mDefaultHomePackage;
+     private volatile String mDefaultImePackage;
++    private volatile String mRecentsPackage;
+     private volatile boolean mThermalThrottle60Hz;
+     private volatile boolean mForceHighRefreshForAllApps;
+-    private volatile long mColdStartUntilUptimeMs;
+ 
+     private ContentObserver mSettingsObserver;
+     private PackageMonitor mPackageMonitor;
++    private BroadcastReceiver mPreferredActivityReceiver;
+     private PowerManager.OnThermalStatusChangedListener mThermalListener;
+ 
+     P8DisplayPolicy(WindowManagerService wmService) {
+         mWmService = wmService;
+         mContext = wmService.mContext;
+-        mColdStartExpiredRunnable = () -> {
+-            synchronized (mWmService.mGlobalLock) {
+-                mWmService.requestTraversal();
+-            }
+-        };
+     }
+ 
+     void systemReady() {
+@@ -194,6 +191,9 @@ final class P8DisplayPolicy {
+ 
+             @Override
+             public void onPackageRemoved(String packageName, int uid) {
++                if (!isReplacing() && packageName != null) {
++                    pruneRemovedPackage(packageName);
++                }
+                 refreshPackageState();
+             }
+ 
+@@ -204,6 +204,18 @@ final class P8DisplayPolicy {
+         };
+         mPackageMonitor.register(mContext, UserHandle.SYSTEM, handler);
+ 
++        mPreferredActivityReceiver = new BroadcastReceiver() {
++            @Override
++            public void onReceive(Context context, Intent intent) {
++                refreshDefaultHome();
++                rebuildManagedPackages();
++                requestTraversalFromBackground();
++            }
++        };
++        mContext.registerReceiverAsUser(mPreferredActivityReceiver, UserHandle.SYSTEM,
++                new IntentFilter(Intent.ACTION_PREFERRED_ACTIVITY_CHANGED), null, handler);
++
++        loadRecentsPackage();
+         loadHighRefreshAllowlist();
+         loadRenderScaleOverrides();
+         loadRefreshRateOverride();
+@@ -227,6 +239,83 @@ final class P8DisplayPolicy {
+         }
+     }
+ 
++    private void pruneRemovedPackage(String packageName) {
++        final ContentResolver resolver = mContext.getContentResolver();
++        final String allowlistRaw = Settings.Secure.getStringForUser(
++                resolver, KEY_HIGH_REFRESH_ALLOWLIST, UserHandle.USER_SYSTEM);
++        if (allowlistRaw != null && !allowlistRaw.isEmpty()) {
++            final StringBuilder sb = new StringBuilder();
++            boolean changed = false;
++            for (String entry : allowlistRaw.split(",")) {
++                final String pkg = entry.trim();
++                if (pkg.isEmpty()) {
++                    continue;
++                }
++                if (packageName.equals(pkg)) {
++                    changed = true;
++                    continue;
++                }
++                if (sb.length() > 0) {
++                    sb.append(',');
++                }
++                sb.append(pkg);
++            }
++            if (changed) {
++                Settings.Secure.putStringForUser(
++                        resolver, KEY_HIGH_REFRESH_ALLOWLIST, sb.toString(),
++                        UserHandle.USER_SYSTEM);
++                loadHighRefreshAllowlist();
++                requestTraversalFromBackground();
++            }
++        }
++
++        final String overridesRaw = Settings.Secure.getStringForUser(
++                resolver, KEY_RENDER_SCALE_OVERRIDES, UserHandle.USER_SYSTEM);
++        if (overridesRaw != null && !overridesRaw.isEmpty()) {
++            final StringBuilder sb = new StringBuilder();
++            boolean changed = false;
++            for (String entry : overridesRaw.split(",")) {
++                final String trimmed = entry.trim();
++                if (trimmed.isEmpty()) {
++                    continue;
++                }
++                final int separator = trimmed.indexOf('=');
++                if (separator > 0) {
++                    final String pkg = trimmed.substring(0, separator).trim();
++                    if (packageName.equals(pkg)) {
++                        changed = true;
++                        continue;
++                    }
++                }
++                if (sb.length() > 0) {
++                    sb.append(',');
++                }
++                sb.append(trimmed);
++            }
++            if (changed) {
++                Settings.Secure.putStringForUser(
++                        resolver, KEY_RENDER_SCALE_OVERRIDES, sb.toString(),
++                        UserHandle.USER_SYSTEM);
++                loadRenderScaleOverrides();
++            }
++        }
++    }
++
++    private void loadRecentsPackage() {
++        try {
++            final String recents = mContext.getResources().getString(
++                    com.android.internal.R.string.config_recentsComponentName);
++            if (recents != null && !recents.isEmpty()) {
++                final ComponentName cn = ComponentName.unflattenFromString(recents);
++                if (cn != null && cn.getPackageName() != null && !cn.getPackageName().isEmpty()) {
++                    mRecentsPackage = cn.getPackageName();
++                }
++            }
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to resolve recents component", e);
++        }
++    }
++
+     private void refreshPackageState() {
+         refreshDynamicPackages();
+         rebuildManagedPackages();
+@@ -387,9 +476,11 @@ final class P8DisplayPolicy {
+     private void rebuildManagedPackages() {
+         synchronized (mRebuildLock) {
+             final ArraySet<String> managed = new ArraySet<>();
++            final ArraySet<String> games = new ArraySet<>();
+             final PackageManagerInternal pm = mWmService.mPmInternal;
+             if (pm == null) {
+                 mManagedPackages = managed;
++                mGamePackages = games;
+                 return;
+             }
+             try {
+@@ -429,6 +520,11 @@ final class P8DisplayPolicy {
+                                         | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
+                         if (thirdParty || launcherPackages.contains(ai.packageName)) {
+                             managed.add(ai.packageName);
++                            final boolean isGame = ai.category == ApplicationInfo.CATEGORY_GAME
++                                    || (ai.flags & ApplicationInfo.FLAG_IS_GAME) != 0;
++                            if (isGame) {
++                                games.add(ai.packageName);
++                            }
+                         }
+                     }
+                 }
+@@ -436,6 +532,7 @@ final class P8DisplayPolicy {
+                 Slog.w(TAG, "Failed to build managed package list", e);
+             }
+             mManagedPackages = managed;
++            mGamePackages = games;
+         }
+     }
+ 
+@@ -453,7 +550,8 @@ final class P8DisplayPolicy {
+             return true;
+         }
+         if (packageName.equals(mDefaultHomePackage)
+-                || packageName.equals(mDefaultImePackage)) {
++                || packageName.equals(mDefaultImePackage)
++                || packageName.equals(mRecentsPackage)) {
+             return true;
+         }
+         return mWebViewPackages.contains(packageName);
+@@ -462,6 +560,8 @@ final class P8DisplayPolicy {
+     /**
+      * Returns the render scale percentage (70, 80 or 100) for a package.
+      * Hard-exempt core packages and unmanaged system packages always return 100.
++     * Managed packages honor explicit user overrides in {@link #KEY_RENDER_SCALE_OVERRIDES};
++     * otherwise games default to 80 and non-game apps default to 100.
+      */
+     int getRenderScalePercent(String packageName, int uid) {
+         if (packageName == null) {
+@@ -481,7 +581,9 @@ final class P8DisplayPolicy {
+                 return percent;
+             }
+         }
+-        return DEFAULT_RENDER_SCALE_PERCENT;
++        return mGamePackages.contains(packageName)
++                ? DEFAULT_GAME_RENDER_SCALE_PERCENT
++                : DEFAULT_RENDER_SCALE_PERCENT;
+     }
+ 
+     /**
+@@ -489,12 +591,10 @@ final class P8DisplayPolicy {
+      *
+      * Thermal throttling applies to every window so the whole display is capped to 60Hz. When
+      * high refresh is enabled and dynamic refresh rate is off, every application is locked at
+-     * 90Hz and both the per-app allowlist and the soft cold-start/IME caps are bypassed. In all
+-     * other modes the cold-start window and visible IME cap every window to 60Hz, and the
+-     * per-app allowlist applies to real application activity windows: non-activity windows
+-     * (Taskbar, overlays, wallpaper, system bars, ...) are handled neutrally through
+-     * {@link #shouldIgnoreWindowRefreshRequest} so they cannot lock an allowed app to 60Hz on
+-     * their own.
++     * 90Hz and the per-app allowlist is bypassed. In all other modes the per-app allowlist applies
++     * to real application activity windows: non-activity windows (Taskbar, overlays, wallpaper,
++     * system bars, ...) are handled neutrally through {@link #shouldIgnoreWindowRefreshRequest}
++     * so they cannot lock an allowed app to 60Hz on their own.
+      */
+     boolean shouldCapTo60Hz(WindowState w, DisplayContent dc) {
+         if (mThermalThrottle60Hz) {
+@@ -506,15 +606,6 @@ final class P8DisplayPolicy {
+         if (mForceHighRefreshForAllApps) {
+             return false;
+         }
+-        if (SystemClock.uptimeMillis() < mColdStartUntilUptimeMs) {
+-            return true;
+-        }
+-        if (dc != null) {
+-            final WindowState imeWindow = dc.mInputMethodWindow;
+-            if (imeWindow != null && imeWindow.isVisible() && imeWindow.isDisplayed()) {
+-                return true;
+-            }
+-        }
+ 
+         final String packageName = w.getOwningPackage();
+         if (isHighRefreshAllowedWindow(w, packageName)) {
+@@ -553,15 +644,14 @@ final class P8DisplayPolicy {
+         if (mDefaultHomePackage != null && mDefaultHomePackage.equals(packageName)) {
+             return true;
+         }
++        if (mRecentsPackage != null && mRecentsPackage.equals(packageName)) {
++            return true;
++        }
+         return mHighRefreshAllowlist.contains(packageName);
+     }
+ 
+     void notifyColdStart() {
+-        final long now = SystemClock.uptimeMillis();
+-        mColdStartUntilUptimeMs = now + COLD_START_WINDOW_MS;
+-        mWmService.mH.removeCallbacks(mColdStartExpiredRunnable);
+-        mWmService.mH.postDelayed(mColdStartExpiredRunnable, COLD_START_WINDOW_MS);
+-        mWmService.requestTraversal();
++        // No-op: cold-start 60Hz capping was removed to avoid 90->60->90 VFP ping-pong.
+     }
+ 
+     private void onThermalStatusChanged(int status) {
+-- 
+2.53.0
+

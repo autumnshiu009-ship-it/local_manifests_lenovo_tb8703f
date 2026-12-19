@@ -1,0 +1,2739 @@
+From 32883811c52d79c0db63053918e935c380fc09ec Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sun, 20 Dec 2026 04:04:07 +0800
+Subject: [PATCH] p8-build92: add P8UiFirstManager, One Mind freezer/scavenger,
+ and wakeup/wakelock control
+
+Change-Id: I74dacf3a3027901b0149b6a757d83a2d4494488e
+---
+ .../server/alarm/AlarmManagerService.java     |  192 +++
+ .../server/job/JobSchedulerService.java       |    2 +
+ .../job/restrictions/P8JobRestriction.java    |  355 +++++
+ .../server/am/ActivityManagerService.java     |   25 +
+ .../android/server/am/CachedAppOptimizer.java |   12 +-
+ .../com/android/server/am/OomAdjuster.java    |   15 +
+ .../android/server/am/P8AppControlPolicy.java |    4 +-
+ .../android/server/am/P8OneMindManager.java   | 1201 +++++++++++++++++
+ .../android/server/am/P8UiFirstManager.java   |  334 +++++
+ .../server/power/PowerManagerService.java     |  305 +++++
+ 10 files changed, 2441 insertions(+), 4 deletions(-)
+ create mode 100644 apex/jobscheduler/service/java/com/android/server/job/restrictions/P8JobRestriction.java
+ create mode 100644 services/core/java/com/android/server/am/P8OneMindManager.java
+ create mode 100644 services/core/java/com/android/server/am/P8UiFirstManager.java
+
+diff --git a/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java b/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
+index ad7304bafdd7..d708914d28dc 100644
+--- a/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
++++ b/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
+@@ -90,12 +90,16 @@ import android.app.role.RoleManager;
+ import android.app.usage.UsageStatsManager;
+ import android.app.usage.UsageStatsManagerInternal;
+ import android.content.BroadcastReceiver;
++import android.content.ComponentName;
++import android.content.ContentResolver;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
++import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageManager;
+ import android.content.pm.PackageManagerInternal;
+ import android.content.pm.UserPackage;
++import android.database.ContentObserver;
+ import android.net.Uri;
+ import android.os.BatteryManager;
+ import android.os.BatteryStatsInternal;
+@@ -190,6 +194,8 @@ import java.util.Set;
+ import java.util.TimeZone;
+ import java.util.TreeSet;
+ import java.util.concurrent.ThreadLocalRandom;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicInteger;
+ import java.util.function.Predicate;
+ 
+ /**
+@@ -376,6 +382,32 @@ public class AlarmManagerService extends SystemService {
+     @VisibleForTesting
+     boolean mAppStandbyParole;
+ 
++    // P8 OneMind screen-off wakeup alarm alignment (5-minute boundary batching).
++    private static final String P8_KEY_ALARM_ALIGN = "p8_onemind_alarm_align";
++    private static final String P8_KEY_WHITELIST = "p8_onemind_whitelist";
++    private static final String P8_KEY_AUTOSTART_ALLOWLIST = "p8_autostart_allowlist";
++    private static final String P8_KEY_STATS_ALARMS = "p8_onemind_stats_alarms";
++    private static final long P8_ALIGN_WINDOW_MS = 300_000L;
++    private static final long P8_STATS_WRITE_INTERVAL_MS = 30_000L;
++    private static final int P8_SYSTEM_APP_CACHE_MAX = 256;
++
++    private volatile boolean mP8AlarmAlignEnabled = true;
++    private volatile Set<String> mP8Whitelist = Collections.emptySet();
++    private volatile Set<String> mP8AutostartAllowlist = Collections.emptySet();
++    private volatile String mP8DefaultImePkg = null;
++    private final ArrayMap<String, Boolean> mP8SystemAppCache = new ArrayMap<>();
++    private final AtomicInteger mP8AlignedAlarmsCount = new AtomicInteger(0);
++    private final AtomicBoolean mP8StatsFlushScheduled = new AtomicBoolean(false);
++    private final Runnable mP8FlushStatsRunnable = () -> {
++        mP8StatsFlushScheduled.set(false);
++        try {
++            Settings.Global.putInt(getContext().getContentResolver(),
++                    P8_KEY_STATS_ALARMS, mP8AlignedAlarmsCount.get());
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to write " + P8_KEY_STATS_ALARMS, e);
++        }
++    };
++
+     /**
+      * Holds information about temporary quota that can be allotted to apps to use as a "reserve"
+      * when they run out of their standard app-standby quota.
+@@ -2074,7 +2106,159 @@ public class AlarmManagerService extends SystemService {
+             mRoleManager = getContext().getSystemService(RoleManager.class);
+ 
+             mMetricsHelper.registerPuller(() -> mAlarmStore);
++
++            initP8AlarmAlignObserver();
++        }
++    }
++
++    private void initP8AlarmAlignObserver() {
++        final ContentResolver resolver = getContext().getContentResolver();
++        final Handler handler = AppSchedulingModuleThread.getHandler();
++        final ContentObserver observer = new ContentObserver(handler) {
++            @Override
++            public void onChange(boolean selfChange, Uri uri) {
++                loadP8AlarmAlignSettings(resolver);
++            }
++        };
++        try {
++            resolver.registerContentObserver(Settings.Secure.getUriFor(P8_KEY_ALARM_ALIGN),
++                    false, observer, UserHandle.USER_SYSTEM);
++            resolver.registerContentObserver(Settings.Secure.getUriFor(P8_KEY_WHITELIST),
++                    false, observer, UserHandle.USER_SYSTEM);
++            resolver.registerContentObserver(Settings.Secure.getUriFor(P8_KEY_AUTOSTART_ALLOWLIST),
++                    false, observer, UserHandle.USER_SYSTEM);
++            resolver.registerContentObserver(
++                    Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
++                    false, observer, UserHandle.USER_SYSTEM);
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to register P8 alarm align observers", e);
+         }
++        handler.post(() -> loadP8AlarmAlignSettings(resolver));
++    }
++
++    private void loadP8AlarmAlignSettings(ContentResolver resolver) {
++        try {
++            mP8AlarmAlignEnabled = Settings.Secure.getIntForUser(
++                    resolver, P8_KEY_ALARM_ALIGN, 1, UserHandle.USER_SYSTEM) != 0;
++            mP8Whitelist = parseP8PackageList(Settings.Secure.getStringForUser(
++                    resolver, P8_KEY_WHITELIST, UserHandle.USER_SYSTEM));
++            mP8AutostartAllowlist = parseP8PackageList(Settings.Secure.getStringForUser(
++                    resolver, P8_KEY_AUTOSTART_ALLOWLIST, UserHandle.USER_SYSTEM));
++            mP8DefaultImePkg = parseP8ComponentPackage(Settings.Secure.getStringForUser(
++                    resolver, Settings.Secure.DEFAULT_INPUT_METHOD, UserHandle.USER_SYSTEM));
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to load P8 alarm align settings", e);
++        }
++    }
++
++    private static Set<String> parseP8PackageList(String raw) {
++        if (TextUtils.isEmpty(raw)) {
++            return Collections.emptySet();
++        }
++        final ArraySet<String> set = new ArraySet<>();
++        for (String token : raw.split(",")) {
++            final String pkg = token.trim();
++            if (!pkg.isEmpty()) {
++                set.add(pkg);
++            }
++        }
++        return set.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(set);
++    }
++
++    private static String parseP8ComponentPackage(String component) {
++        if (TextUtils.isEmpty(component)) {
++            return null;
++        }
++        final ComponentName cn = ComponentName.unflattenFromString(component);
++        if (cn != null) {
++            return cn.getPackageName();
++        }
++        final int slash = component.indexOf('/');
++        return slash > 0 ? component.substring(0, slash) : component;
++    }
++
++    private boolean isP8SystemApp(String pkg, int userId) {
++        final String cacheKey = userId + ":" + pkg;
++        synchronized (mP8SystemAppCache) {
++            final Boolean cached = mP8SystemAppCache.get(cacheKey);
++            if (cached != null) {
++                return cached;
++            }
++        }
++        if (mPackageManagerInternal == null) {
++            return false;
++        }
++        boolean isSystem = false;
++        try {
++            final ApplicationInfo ai = mPackageManagerInternal.getApplicationInfo(
++                    pkg, 0, Process.SYSTEM_UID, userId);
++            if (ai != null) {
++                isSystem = (ai.flags & (ApplicationInfo.FLAG_SYSTEM
++                        | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
++            }
++        } catch (Exception e) {
++            return false;
++        }
++        synchronized (mP8SystemAppCache) {
++            if (mP8SystemAppCache.size() >= P8_SYSTEM_APP_CACHE_MAX) {
++                mP8SystemAppCache.clear();
++            }
++            mP8SystemAppCache.put(cacheKey, isSystem);
++        }
++        return isSystem;
++    }
++
++    @GuardedBy("mLock")
++    private boolean isP8AlarmAlignTarget(Alarm a) {
++        if (!mP8AlarmAlignEnabled || mInteractive || a == null || !a.wakeup) {
++            return false;
++        }
++        if (a.alarmClock != null
++                || UserHandle.isCore(a.creatorUid)
++                || a.creatorUid < Process.FIRST_APPLICATION_UID
++                || (a.flags & (AlarmManager.FLAG_WAKE_FROM_IDLE
++                        | AlarmManager.FLAG_IDLE_UNTIL)) != 0
++                || isExemptFromAppStandby(a)) {
++            return false;
++        }
++        final String pkg = a.sourcePackage;
++        if (pkg == null
++                || pkg.equals(mP8DefaultImePkg)
++                || mP8Whitelist.contains(pkg)
++                || mP8AutostartAllowlist.contains(pkg)) {
++            return false;
++        }
++        return !isP8SystemApp(pkg, UserHandle.getUserId(a.creatorUid));
++    }
++
++    @GuardedBy("mLock")
++    private boolean adjustDeliveryTimeForP8AlignLocked(Alarm a) {
++        if (!isP8AlarmAlignTarget(a)) {
++            return false;
++        }
++        final long nowElapsed = mInjector.getElapsedRealtimeMillis();
++        final long whenElapsed = a.getWhenElapsed();
++        // Only align future alarms whose effective delivery matches their requested time
++        // so we do not overwrite Doze/BatterySaver/AppStandby deferrals into REQUESTER policy.
++        if (whenElapsed <= nowElapsed
++                || whenElapsed != a.getRequestedElapsed()
++                || whenElapsed > Long.MAX_VALUE - P8_ALIGN_WINDOW_MS) {
++            return false;
++        }
++        final long aligned = ((whenElapsed + P8_ALIGN_WINDOW_MS - 1) / P8_ALIGN_WINDOW_MS)
++                * P8_ALIGN_WINDOW_MS;
++        if (aligned <= whenElapsed || (aligned - whenElapsed) > P8_ALIGN_WINDOW_MS) {
++            return false;
++        }
++        final boolean changed = a.setPolicyElapsed(REQUESTER_POLICY_INDEX, aligned);
++        if (changed) {
++            mP8AlignedAlarmsCount.incrementAndGet();
++            if (mP8StatsFlushScheduled.compareAndSet(false, true)) {
++                AppSchedulingModuleThread.getHandler().postDelayed(
++                        mP8FlushStatsRunnable, P8_STATS_WRITE_INTERVAL_MS);
++            }
++        }
++        return changed;
+     }
+ 
+     @Override
+@@ -2560,6 +2744,7 @@ public class AlarmManagerService extends SystemService {
+         }
+         adjustDeliveryTimeBasedOnBatterySaver(a);
+         adjustDeliveryTimeBasedOnBucketLocked(a);
++        adjustDeliveryTimeForP8AlignLocked(a);
+         mAlarmStore.add(a);
+         rescheduleKernelAlarmsLocked();
+         updateNextAlarmClockLocked();
+@@ -4080,6 +4265,13 @@ public class AlarmManagerService extends SystemService {
+                         UserHandle.ALL, null, mTimeTickOptions));
+             } else {
+                 mNonInteractiveStartTime = nowELAPSED;
++                if (mP8AlarmAlignEnabled) {
++                    final boolean updated = mAlarmStore.updateAlarmDeliveries(
++                            this::adjustDeliveryTimeForP8AlignLocked);
++                    if (updated) {
++                        rescheduleKernelAlarmsLocked();
++                    }
++                }
+             }
+         }
+     }
+diff --git a/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java b/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
+index 8fad79a845b4..b58b8c6e7b33 100644
+--- a/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
++++ b/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
+@@ -132,6 +132,7 @@ import com.android.server.job.controllers.StateController;
+ import com.android.server.job.controllers.StorageController;
+ import com.android.server.job.controllers.TimeController;
+ import com.android.server.job.restrictions.JobRestriction;
++import com.android.server.job.restrictions.P8JobRestriction;
+ import com.android.server.job.restrictions.ThermalStatusRestriction;
+ import com.android.server.pm.UserManagerInternal;
+ import com.android.server.usage.AppStandbyInternal;
+@@ -2724,6 +2725,7 @@ public class JobSchedulerService extends com.android.server.SystemService
+         // Create restrictions
+         mJobRestrictions = new ArrayList<>();
+         mJobRestrictions.add(new ThermalStatusRestriction(this));
++        mJobRestrictions.add(new P8JobRestriction(this));
+ 
+         // If the job store determined that it can't yet reschedule persisted jobs,
+         // we need to start watching the clock.
+diff --git a/apex/jobscheduler/service/java/com/android/server/job/restrictions/P8JobRestriction.java b/apex/jobscheduler/service/java/com/android/server/job/restrictions/P8JobRestriction.java
+new file mode 100644
+index 000000000000..ae9e81cc3387
+--- /dev/null
++++ b/apex/jobscheduler/service/java/com/android/server/job/restrictions/P8JobRestriction.java
+@@ -0,0 +1,355 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.job.restrictions;
++
++import android.app.job.JobInfo;
++import android.app.job.JobParameters;
++import android.app.job.JobScheduler;
++import android.content.BroadcastReceiver;
++import android.content.ComponentName;
++import android.content.ContentResolver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageManagerInternal;
++import android.database.ContentObserver;
++import android.net.Uri;
++import android.os.BatteryManager;
++import android.os.Handler;
++import android.os.PowerManager;
++import android.os.Process;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.text.TextUtils;
++import android.util.ArrayMap;
++import android.util.ArraySet;
++import android.util.IndentingPrintWriter;
++import android.util.Slog;
++
++import com.android.server.AppSchedulingModuleThread;
++import com.android.server.LocalServices;
++import com.android.server.job.JobSchedulerService;
++import com.android.server.job.controllers.JobStatus;
++
++import java.util.Collections;
++import java.util.Set;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicInteger;
++
++/**
++ * P8 OneMind Wakeup Cut 2.0 restriction for third-party background jobs.
++ * Restricts non-exempt third-party background jobs when the screen is off and
++ * the device is not charging, and low-priority periodic jobs while screen is on.
++ */
++public class P8JobRestriction extends JobRestriction {
++    private static final String TAG = "P8JobRestriction";
++
++    private static final String KEY_WAKEUP_CUT = "p8_onemind_wakeup_cut";
++    private static final String KEY_WHITELIST = "p8_onemind_whitelist";
++    private static final String KEY_AUTOSTART_ALLOWLIST = "p8_autostart_allowlist";
++    private static final String KEY_STATS_JOBS = "p8_onemind_stats_jobs";
++
++    private static final long STATS_WRITE_INTERVAL_MS = 30_000L;
++    private static final int SYSTEM_APP_CACHE_MAX = 256;
++
++    private volatile boolean mReady = false;
++    private volatile boolean mEnabled = true;
++    private volatile boolean mInteractive = true;
++    private volatile boolean mCharging = false;
++    private volatile Set<String> mWhitelist = Collections.emptySet();
++    private volatile Set<String> mAutostartAllowlist = Collections.emptySet();
++    private volatile String mDefaultImePkg = null;
++
++    private PackageManagerInternal mPackageManagerInternal;
++    private final ArrayMap<String, Boolean> mSystemAppCache = new ArrayMap<>();
++
++    private final AtomicInteger mRestrictedCount = new AtomicInteger(0);
++    private final AtomicBoolean mStatsFlushScheduled = new AtomicBoolean(false);
++
++    private final Runnable mFlushStatsRunnable = () -> {
++        mStatsFlushScheduled.set(false);
++        try {
++            final Context ctx = mService.getTestableContext();
++            if (ctx != null) {
++                Settings.Global.putInt(ctx.getContentResolver(),
++                        KEY_STATS_JOBS, mRestrictedCount.get());
++            }
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to write " + KEY_STATS_JOBS, e);
++        }
++    };
++
++    private final BroadcastReceiver mStateReceiver = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            final String action = intent.getAction();
++            if (action == null) {
++                return;
++            }
++            boolean changed = false;
++            switch (action) {
++                case Intent.ACTION_SCREEN_ON:
++                    if (!mInteractive) {
++                        mInteractive = true;
++                        changed = true;
++                    }
++                    break;
++                case Intent.ACTION_SCREEN_OFF:
++                    if (mInteractive) {
++                        mInteractive = false;
++                        changed = true;
++                    }
++                    break;
++                case Intent.ACTION_POWER_CONNECTED:
++                    if (!mCharging) {
++                        mCharging = true;
++                        changed = true;
++                    }
++                    break;
++                case Intent.ACTION_POWER_DISCONNECTED:
++                    if (mCharging) {
++                        mCharging = false;
++                        changed = true;
++                    }
++                    break;
++                default:
++                    return;
++            }
++            if (changed) {
++                mService.onRestrictionStateChanged(P8JobRestriction.this, false);
++            }
++        }
++    };
++
++    public P8JobRestriction(JobSchedulerService service) {
++        super(service, JobParameters.STOP_REASON_BACKGROUND_RESTRICTION,
++                JobScheduler.PENDING_JOB_REASON_BACKGROUND_RESTRICTION,
++                JobParameters.INTERNAL_STOP_REASON_RESTRICTED_BUCKET);
++    }
++
++    @Override
++    public void onSystemServicesReady() {
++        final Context context = mService.getTestableContext();
++        if (context == null) {
++            return;
++        }
++        mPackageManagerInternal = LocalServices.getService(PackageManagerInternal.class);
++
++        final PowerManager pm = context.getSystemService(PowerManager.class);
++        if (pm != null) {
++            mInteractive = pm.isInteractive();
++        }
++        final BatteryManager bm = context.getSystemService(BatteryManager.class);
++        if (bm != null) {
++            mCharging = bm.isCharging();
++        }
++
++        final Handler handler = AppSchedulingModuleThread.getHandler();
++        final ContentResolver resolver = context.getContentResolver();
++        final ContentObserver observer = new ContentObserver(handler) {
++            @Override
++            public void onChange(boolean selfChange, Uri uri) {
++                loadSettings(resolver);
++                mService.onRestrictionStateChanged(P8JobRestriction.this, false);
++            }
++        };
++
++        try {
++            resolver.registerContentObserver(Settings.Secure.getUriFor(KEY_WAKEUP_CUT),
++                    false, observer, UserHandle.USER_SYSTEM);
++            resolver.registerContentObserver(Settings.Secure.getUriFor(KEY_WHITELIST),
++                    false, observer, UserHandle.USER_SYSTEM);
++            resolver.registerContentObserver(Settings.Secure.getUriFor(KEY_AUTOSTART_ALLOWLIST),
++                    false, observer, UserHandle.USER_SYSTEM);
++            resolver.registerContentObserver(
++                    Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
++                    false, observer, UserHandle.USER_SYSTEM);
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to register settings observers", e);
++        }
++
++        final IntentFilter filter = new IntentFilter();
++        filter.addAction(Intent.ACTION_SCREEN_ON);
++        filter.addAction(Intent.ACTION_SCREEN_OFF);
++        filter.addAction(Intent.ACTION_POWER_CONNECTED);
++        filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
++        try {
++            context.registerReceiverAsUser(mStateReceiver, UserHandle.ALL, filter, null, handler);
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to register state receiver", e);
++        }
++
++        handler.post(() -> {
++            loadSettings(resolver);
++            mReady = true;
++            mService.onRestrictionStateChanged(P8JobRestriction.this, false);
++        });
++    }
++
++    private void loadSettings(ContentResolver resolver) {
++        try {
++            mEnabled = Settings.Secure.getIntForUser(
++                    resolver, KEY_WAKEUP_CUT, 1, UserHandle.USER_SYSTEM) != 0;
++            mWhitelist = parsePackageList(Settings.Secure.getStringForUser(
++                    resolver, KEY_WHITELIST, UserHandle.USER_SYSTEM));
++            mAutostartAllowlist = parsePackageList(Settings.Secure.getStringForUser(
++                    resolver, KEY_AUTOSTART_ALLOWLIST, UserHandle.USER_SYSTEM));
++            mDefaultImePkg = parseComponentPackage(Settings.Secure.getStringForUser(
++                    resolver, Settings.Secure.DEFAULT_INPUT_METHOD, UserHandle.USER_SYSTEM));
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to load P8 job restriction settings", e);
++        }
++    }
++
++    @Override
++    public boolean isJobRestricted(JobStatus job, int bias) {
++        if (!mReady || !mEnabled || mCharging || job == null) {
++            return false;
++        }
++        // Never restrict foreground service or top-app jobs.
++        if (bias >= JobInfo.BIAS_FOREGROUND_SERVICE) {
++            return false;
++        }
++        final JobInfo jobInfo = job.getJob();
++        if (jobInfo == null) {
++            return false;
++        }
++        if (jobInfo.isUserInitiated() || job.shouldTreatAsUserInitiatedJob()
++                || job.isRequestedExpeditedJob() || job.shouldTreatAsExpeditedJob()
++                || jobInfo.isExemptedFromAppStandby()) {
++            return false;
++        }
++        final int uid = job.getSourceUid();
++        if (uid < Process.FIRST_APPLICATION_UID || UserHandle.isCore(uid)) {
++            return false;
++        }
++        if (mService.getUidBias(uid) >= JobInfo.BIAS_FOREGROUND_SERVICE) {
++            return false;
++        }
++        final String pkg = job.getSourcePackageName();
++        if (pkg == null) {
++            return false;
++        }
++        if (pkg.equals(mDefaultImePkg)
++                || mWhitelist.contains(pkg)
++                || mAutostartAllowlist.contains(pkg)) {
++            return false;
++        }
++        if (isSystemApp(pkg, job.getSourceUserId())) {
++            return false;
++        }
++
++        final boolean restrict;
++        if (!mInteractive) {
++            // Screen off and not charging: restrict non-exempt third-party background jobs.
++            restrict = true;
++        } else {
++            // Screen on and not charging: only restrict low-bias periodic background jobs.
++            restrict = jobInfo.isPeriodic() && bias <= JobInfo.BIAS_SYNC_INITIALIZATION;
++        }
++
++        if (restrict) {
++            noteJobRestricted();
++            return true;
++        }
++        return false;
++    }
++
++    private void noteJobRestricted() {
++        mRestrictedCount.incrementAndGet();
++        if (mStatsFlushScheduled.compareAndSet(false, true)) {
++            AppSchedulingModuleThread.getHandler().postDelayed(
++                    mFlushStatsRunnable, STATS_WRITE_INTERVAL_MS);
++        }
++    }
++
++    private boolean isSystemApp(String pkg, int userId) {
++        final String cacheKey = userId + ":" + pkg;
++        synchronized (mSystemAppCache) {
++            final Boolean cached = mSystemAppCache.get(cacheKey);
++            if (cached != null) {
++                return cached;
++            }
++        }
++        if (mPackageManagerInternal == null) {
++            return false;
++        }
++        boolean isSystem = false;
++        try {
++            final ApplicationInfo ai = mPackageManagerInternal.getApplicationInfo(
++                    pkg, 0, Process.SYSTEM_UID, userId);
++            if (ai != null) {
++                isSystem = (ai.flags & (ApplicationInfo.FLAG_SYSTEM
++                        | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
++            }
++        } catch (Exception e) {
++            return false;
++        }
++        synchronized (mSystemAppCache) {
++            if (mSystemAppCache.size() >= SYSTEM_APP_CACHE_MAX) {
++                mSystemAppCache.clear();
++            }
++            mSystemAppCache.put(cacheKey, isSystem);
++        }
++        return isSystem;
++    }
++
++    private static Set<String> parsePackageList(String raw) {
++        if (TextUtils.isEmpty(raw)) {
++            return Collections.emptySet();
++        }
++        final ArraySet<String> set = new ArraySet<>();
++        for (String token : raw.split(",")) {
++            final String pkg = token.trim();
++            if (!pkg.isEmpty()) {
++                set.add(pkg);
++            }
++        }
++        return set.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(set);
++    }
++
++    private static String parseComponentPackage(String component) {
++        if (TextUtils.isEmpty(component)) {
++            return null;
++        }
++        final ComponentName cn = ComponentName.unflattenFromString(component);
++        if (cn != null) {
++            return cn.getPackageName();
++        }
++        final int slash = component.indexOf('/');
++        return slash > 0 ? component.substring(0, slash) : component;
++    }
++
++    @Override
++    public void dumpConstants(IndentingPrintWriter pw) {
++        pw.print("P8JobRestriction: enabled=");
++        pw.print(mEnabled);
++        pw.print(" ready=");
++        pw.print(mReady);
++        pw.print(" interactive=");
++        pw.print(mInteractive);
++        pw.print(" charging=");
++        pw.print(mCharging);
++        pw.print(" whitelist=");
++        pw.print(mWhitelist.size());
++        pw.print(" autostartAllowlist=");
++        pw.print(mAutostartAllowlist.size());
++        pw.print(" restrictedCount=");
++        pw.println(mRestrictedCount.get());
++    }
++}
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+index 89c1da673038..9128b81c89c7 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -1491,6 +1491,8 @@ public class ActivityManagerService extends IActivityManager.Stub
+     final AppRestrictionController mAppRestrictionController;
+ 
+     volatile P8AppControlPolicy mP8AppControlPolicy;
++    volatile P8UiFirstManager mP8UiFirstManager;
++    volatile P8OneMindManager mP8OneMindManager;
+ 
+     /**
+      * The collection of the MediaProjection tokens per UID, for the apps that are allowed to
+@@ -8352,6 +8354,12 @@ public class ActivityManagerService extends IActivityManager.Stub
+                 if (DEBUG_OOM_ADJ) {
+                     Slog.d("UI_FIFO", "Set RenderThread tid " + tid + " for pid " + pid);
+                 }
++                final P8UiFirstManager uiFirst = mP8UiFirstManager;
++                if (uiFirst != null) {
++                    uiFirst.onRenderThreadRegistered(pid, tid,
++                            proc.mState.getCurrentSchedulingGroup()
++                                    == ProcessList.SCHED_GROUP_TOP_APP);
++                }
+                 // promote to FIFO now
+                 if (proc.mState.getCurrentSchedulingGroup() == ProcessList.SCHED_GROUP_TOP_APP) {
+                     if (DEBUG_OOM_ADJ) Slog.d("UI_FIFO", "Promoting " + tid + "out of band");
+@@ -9033,6 +9041,10 @@ public class ActivityManagerService extends IActivityManager.Stub
+             mAppRestrictionController.onSystemReady();
+             mP8AppControlPolicy = new P8AppControlPolicy(mContext);
+             mP8AppControlPolicy.systemReady();
++            mP8UiFirstManager = new P8UiFirstManager(mContext);
++            mP8UiFirstManager.systemReady();
++            mP8OneMindManager = new P8OneMindManager(this, mContext);
++            mP8OneMindManager.systemReady();
+             mSystemReady = true;
+             t.traceEnd();
+         }
+@@ -11027,6 +11039,15 @@ public class ActivityManagerService extends IActivityManager.Stub
+                 mProcessList.mAppExitInfoTracker.dumpHistoryProcessExitInfo(pw, dumpPackage);
+             } else if ("component-alias".equals(cmd)) {
+                 mComponentAliasResolver.dump(pw);
++            } else if ("p8onemind".equals(cmd)) {
++                final P8UiFirstManager uiFirst = mP8UiFirstManager;
++                if (uiFirst != null) {
++                    uiFirst.dump(pw);
++                }
++                final P8OneMindManager oneMind = mP8OneMindManager;
++                if (oneMind != null) {
++                    oneMind.dump(pw);
++                }
+             } else {
+                 // Dumping a single activity?
+                 if (!mAtmInternal.dumpActivity(fd, pw, cmd, args, opti, dumpAll,
+@@ -13539,6 +13560,10 @@ public class ActivityManagerService extends IActivityManager.Stub
+         clearProcessForegroundLocked(app);
+         mServices.killServicesLocked(app, allowRestart && !persistentDisabled);
+         mPhantomProcessList.onAppDied(pid);
++        final P8UiFirstManager uiFirst = mP8UiFirstManager;
++        if (uiFirst != null) {
++            uiFirst.onProcessDied(pid);
++        }
+ 
+         // If the app is undergoing backup, tell the backup manager about it
+         final BackupRecord backupTarget = mBackupTargets.get(app.userId);
+diff --git a/services/core/java/com/android/server/am/CachedAppOptimizer.java b/services/core/java/com/android/server/am/CachedAppOptimizer.java
+index 2f5362f53361..63a5e60514fb 100644
+--- a/services/core/java/com/android/server/am/CachedAppOptimizer.java
++++ b/services/core/java/com/android/server/am/CachedAppOptimizer.java
+@@ -1335,7 +1335,11 @@ public class CachedAppOptimizer {
+ 
+     @GuardedBy({"mAm", "mProcLock"})
+     void freezeAppAsyncLSP(ProcessRecord app) {
+-        freezeAppAsyncLSP(app, updateEarliestFreezableTime(app, mFreezerDebounceTimeout));
++        final P8OneMindManager oneMind = mAm.mP8OneMindManager;
++        final long debounceTimeout = oneMind != null
++                ? oneMind.getFreezeDebounceTimeoutMs(app, mFreezerDebounceTimeout)
++                : mFreezerDebounceTimeout;
++        freezeAppAsyncLSP(app, updateEarliestFreezableTime(app, debounceTimeout));
+     }
+ 
+     @GuardedBy({"mAm", "mProcLock"})
+@@ -1680,7 +1684,11 @@ public class CachedAppOptimizer {
+     void onProcessFrozen(ProcessRecord frozenProc) {
+         if (useCompaction()) {
+             synchronized (mProcLock) {
+-                compactApp(frozenProc, CompactProfile.FULL, CompactSource.APP, false);
++                final P8OneMindManager oneMind = mAm.mP8OneMindManager;
++                final CompactProfile profile = oneMind != null
++                        ? oneMind.getCompactionProfileOnFreeze(frozenProc)
++                        : CompactProfile.FULL;
++                compactApp(frozenProc, profile, CompactSource.APP, false);
+             }
+         }
+         frozenProc.onProcessFrozen();
+diff --git a/services/core/java/com/android/server/am/OomAdjuster.java b/services/core/java/com/android/server/am/OomAdjuster.java
+index f42641ece09b..e5db0bcf09b0 100644
+--- a/services/core/java/com/android/server/am/OomAdjuster.java
++++ b/services/core/java/com/android/server/am/OomAdjuster.java
+@@ -3658,6 +3658,21 @@ public class OomAdjuster {
+                     Slog.w(TAG, "Failed setting thread priority of " + app.getPid(), e);
+                 }
+             }
++            final boolean wasTopApp = oldSchedGroup == SCHED_GROUP_TOP_APP;
++            final boolean isTopApp = curSchedGroup == SCHED_GROUP_TOP_APP;
++            if (isTopApp != wasTopApp) {
++                final P8UiFirstManager uiFirst = mService.mP8UiFirstManager;
++                if (uiFirst != null) {
++                    uiFirst.onProcessSchedGroupChanged(
++                            app.getPid(), app.getRenderThreadTid(), isTopApp);
++                }
++                if (isTopApp) {
++                    final P8OneMindManager oneMind = mService.mP8OneMindManager;
++                    if (oneMind != null) {
++                        oneMind.onAppEnteringTopApp(app);
++                    }
++                }
++            }
+         }
+         if (state.hasRepForegroundActivities() != state.hasForegroundActivities()) {
+             state.setRepForegroundActivities(state.hasForegroundActivities());
+diff --git a/services/core/java/com/android/server/am/P8AppControlPolicy.java b/services/core/java/com/android/server/am/P8AppControlPolicy.java
+index 11df2accc992..64c09c7ffa77 100644
+--- a/services/core/java/com/android/server/am/P8AppControlPolicy.java
++++ b/services/core/java/com/android/server/am/P8AppControlPolicy.java
+@@ -199,7 +199,7 @@ final class P8AppControlPolicy {
+         }
+     }
+ 
+-    private static boolean isThirdPartyApp(ApplicationInfo info) {
++    static boolean isThirdPartyApp(ApplicationInfo info) {
+         if (info == null) {
+             return false;
+         }
+@@ -210,7 +210,7 @@ final class P8AppControlPolicy {
+                 | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
+     }
+ 
+-    private boolean isInputMethod(String packageName) {
++    boolean isInputMethod(String packageName) {
+         return packageName != null && mInputMethodPackages.contains(packageName);
+     }
+ 
+diff --git a/services/core/java/com/android/server/am/P8OneMindManager.java b/services/core/java/com/android/server/am/P8OneMindManager.java
+new file mode 100644
+index 000000000000..2c46e4ae2678
+--- /dev/null
++++ b/services/core/java/com/android/server/am/P8OneMindManager.java
+@@ -0,0 +1,1201 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.am;
++
++import android.app.ApplicationExitInfo;
++import android.app.usage.UsageStats;
++import android.app.usage.UsageStatsManager;
++import android.app.usage.UsageStatsManagerInternal;
++import android.content.BroadcastReceiver;
++import android.content.ContentResolver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageManager;
++import android.database.ContentObserver;
++import android.net.Uri;
++import android.os.BatteryManager;
++import android.os.Handler;
++import android.os.PowerManager;
++import android.os.Process;
++import android.os.SystemClock;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.system.Os;
++import android.system.OsConstants;
++import android.text.format.DateUtils;
++import android.util.ArrayMap;
++import android.util.ArraySet;
++import android.util.Slog;
++import android.util.SparseIntArray;
++import android.util.SparseLongArray;
++
++import com.android.internal.annotations.GuardedBy;
++import com.android.internal.os.BackgroundThread;
++import com.android.server.LocalManagerRegistry;
++import com.android.server.LocalServices;
++import com.android.server.am.CachedAppOptimizer.CompactProfile;
++import com.android.server.am.CachedAppOptimizer.CompactSource;
++import com.android.server.art.ArtManagerLocal;
++import com.android.server.art.ReasonMapping;
++import com.android.server.art.model.ArtFlags;
++import com.android.server.art.model.DexoptParams;
++import com.android.server.art.model.DexoptResult;
++import com.android.server.pm.PackageManagerLocal;
++
++import java.io.BufferedReader;
++import java.io.FileReader;
++import java.io.IOException;
++import java.io.PrintWriter;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.Comparator;
++import java.util.List;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicInteger;
++
++/**
++ * Lenovo P8 One Mind / Millet-style freezer, tiered memory scavenger, pre-launch reclaim,
++ * and background RSS/CPU reaper.
++ *
++ * All I/O, {@link UsageStatsManagerInternal} queries, dexopt requests, and {@link Settings}
++ * reads/writes run off the ActivityManager locks on {@link BackgroundThread} (or a low-priority
++ * one-shot worker thread for charging-idle dexopt). Lock order whenever AM locks are required is
++ * strictly {@code mService} -> {@code mProcLock}.
++ */
++final class P8OneMindManager {
++    static final String TAG = "P8OneMind";
++
++    static final String KEY_FREEZER_ENABLED = "p8_onemind_freezer_enabled";
++    static final String KEY_SCREENOFF_FREEZE = "p8_onemind_screenoff_freeze";
++    static final String KEY_MEM_SCAVENGER = "p8_onemind_mem_scavenger";
++    static final String KEY_REAPER_ENABLED = "p8_onemind_reaper_enabled";
++    static final String KEY_WHITELIST = "p8_onemind_whitelist";
++    static final String KEY_STATS_AM = "p8_onemind_stats_am";
++
++    private static final long HOT_FREEZE_DEBOUNCE_MS = 6_000L;
++    private static final long COLD_FREEZE_DEBOUNCE_MS = 3_000L;
++    private static final long SCREENOFF_FREEZE_DELAY_MS = 5_000L;
++
++    private static final int HOT_APP_LIMIT = 5;
++    private static final int MAX_HOT_APP_ENTRIES = 64;
++    private static final long HOT_APP_REFRESH_INTERVAL_MS = 30L * DateUtils.MINUTE_IN_MILLIS;
++    private static final long HOT_APP_USAGE_WINDOW_MS = 7L * DateUtils.DAY_IN_MILLIS;
++
++    private static final long PRE_LAUNCH_RECLAIM_THROTTLE_MS = 10_000L;
++    private static final long PRE_LAUNCH_MEM_AVAIL_THRESHOLD_KB = 450L * 1024L;
++    private static final int PRE_LAUNCH_COMPACT_MAX_PROCS = 3;
++
++    private static final long CHARGING_IDLE_DEXOPT_DELAY_MS = 10L * DateUtils.MINUTE_IN_MILLIS;
++    private static final long CHARGING_IDLE_DEXOPT_INTERVAL_MS = DateUtils.DAY_IN_MILLIS;
++    private static final int CHARGING_IDLE_DEXOPT_MAX_PKGS = 3;
++
++    private static final long MAINTENANCE_INTERVAL_MS = 120_000L;
++    private static final long STATS_FLUSH_MIN_INTERVAL_MS = 15_000L;
++
++    private static final long REAPER_RSS_THRESHOLD_KB = 380L * 1024L;
++    private static final int REAPER_CPU_WARN_PCT = 35;
++    private static final int REAPER_CPU_BG_KILL_PCT = 50;
++    private static final long MIN_CPU_DELTA_MS = 30_000L;
++    private static final long MAX_CPU_DELTA_MS = 300_000L;
++
++    private final ActivityManagerService mService;
++    private final ActivityManagerGlobalLock mProcLock;
++    private final Context mContext;
++    private final long mClockTicksPerSec;
++
++    private volatile Handler mHandler;
++    private ContentObserver mObserver;
++    private BroadcastReceiver mReceiver;
++
++    // Settings snapshots: written on BackgroundThread, read lock-free via volatile.
++    private volatile boolean mFreezerEnabled = true;
++    private volatile boolean mScreenOffFreezeEnabled = true;
++    private volatile boolean mMemScavengerEnabled = true;
++    private volatile boolean mReaperEnabled = true;
++    private volatile ArraySet<String> mWhitelist = new ArraySet<>();
++
++    // Immutable snapshot of up to HOT_APP_LIMIT third-party packages.
++    private volatile ArraySet<String> mHotPackages = new ArraySet<>();
++
++    // Device state: updated on BackgroundThread, read lock-free via volatile.
++    private volatile boolean mScreenOff;
++    private volatile boolean mCharging;
++
++    // Telemetry counters.
++    private final AtomicInteger mFastFreezeCount = new AtomicInteger();
++    private final AtomicInteger mCompactionCount = new AtomicInteger();
++    private final AtomicInteger mReapedCount = new AtomicInteger();
++    private volatile int mLastFrozenCount;
++
++    private final AtomicBoolean mDexoptRunning = new AtomicBoolean();
++
++    // Owned exclusively by BackgroundThread (no lock required).
++    private final ArrayMap<String, HotAppEntry> mHotAppEntries = new ArrayMap<>();
++    private final SparseIntArray mRssStrikes = new SparseIntArray();
++    private final SparseIntArray mCpuStrikes = new SparseIntArray();
++    private final SparseLongArray mLastCpuTicks = new SparseLongArray();
++    private long mLastCpuSampleTimeMs;
++    private long mLastHotRefreshMs;
++    private long mLastPreLaunchReclaimMs;
++    private long mLastStatsFlushMs;
++    private String mLastStatsValue = "";
++    private long mScreenOffSinceMs;
++    private long mChargingSinceMs;
++    private long mLastDexoptRunMs;
++
++    private final Runnable mScreenOffFreezeRunnable = this::performScreenOffDeepFreeze;
++    private final Runnable mChargingIdleDexoptRunnable = this::maybeRunChargingIdleDexopt;
++    private final Runnable mMaintenanceRunnable = this::runPeriodicMaintenance;
++
++    P8OneMindManager(ActivityManagerService service, Context context) {
++        mService = service;
++        mProcLock = service.mProcLock;
++        mContext = context;
++        long ticks = 100L;
++        try {
++            final long sysTicks = Os.sysconf(OsConstants._SC_CLK_TCK);
++            if (sysTicks > 0) {
++                ticks = sysTicks;
++            }
++        } catch (Throwable ignored) {
++            // Fall back to default 100 Hz tick rate.
++        }
++        mClockTicksPerSec = ticks;
++    }
++
++    void systemReady() {
++        final Handler handler = BackgroundThread.getHandler();
++        mHandler = handler;
++
++        mObserver = new ContentObserver(handler) {
++            @Override
++            public void onChange(boolean selfChange) {
++                reloadSettings();
++            }
++
++            @Override
++            public void onChange(boolean selfChange, Uri uri) {
++                reloadSettings();
++            }
++        };
++
++        final ContentResolver resolver = mContext.getContentResolver();
++        resolver.registerContentObserver(
++                Settings.Secure.getUriFor(KEY_FREEZER_ENABLED), false, mObserver);
++        resolver.registerContentObserver(
++                Settings.Secure.getUriFor(KEY_SCREENOFF_FREEZE), false, mObserver);
++        resolver.registerContentObserver(
++                Settings.Secure.getUriFor(KEY_MEM_SCAVENGER), false, mObserver);
++        resolver.registerContentObserver(
++                Settings.Secure.getUriFor(KEY_REAPER_ENABLED), false, mObserver);
++        resolver.registerContentObserver(
++                Settings.Secure.getUriFor(KEY_WHITELIST), false, mObserver);
++
++        final IntentFilter filter = new IntentFilter();
++        filter.addAction(Intent.ACTION_SCREEN_OFF);
++        filter.addAction(Intent.ACTION_SCREEN_ON);
++        filter.addAction(Intent.ACTION_POWER_CONNECTED);
++        filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
++
++        mReceiver = new BroadcastReceiver() {
++            @Override
++            public void onReceive(Context context, Intent intent) {
++                if (intent == null) {
++                    return;
++                }
++                final String action = intent.getAction();
++                if (Intent.ACTION_SCREEN_OFF.equals(action)) {
++                    handleScreenOff();
++                } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
++                    handleScreenOn();
++                } else if (Intent.ACTION_POWER_CONNECTED.equals(action)) {
++                    handlePowerConnected();
++                } else if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
++                    handlePowerDisconnected();
++                }
++            }
++        };
++        mContext.registerReceiver(mReceiver, filter, null, handler);
++
++        handler.post(this::initOnBackgroundThread);
++    }
++
++    /**
++     * Returns true if {@code app} is exempt from One Mind freezing and reaping policies.
++     * Callers must hold {@code mService} or {@code mProcLock}.
++     */
++    @GuardedBy(anyOf = {"mService", "mProcLock"})
++    boolean isExemptFromOneMind(ProcessRecord app) {
++        if (isExemptPackageOrProcess(app)) {
++            return true;
++        }
++        return app.mState.getCurAdj() < ProcessList.CACHED_APP_MIN_ADJ;
++    }
++
++    /**
++     * Returns the One Mind tiered debounce timeout before freezing {@code app}.
++     * Called from {@link CachedAppOptimizer#freezeAppAsyncLSP(ProcessRecord)}.
++     */
++    @GuardedBy(anyOf = {"mService", "mProcLock"})
++    long getFreezeDebounceTimeoutMs(ProcessRecord app, long defaultTimeout) {
++        if (!mFreezerEnabled || isExemptFromOneMind(app)) {
++            return defaultTimeout;
++        }
++        final String pkg = app.info.packageName;
++        final long target = mHotPackages.contains(pkg)
++                ? HOT_FREEZE_DEBOUNCE_MS
++                : COLD_FREEZE_DEBOUNCE_MS;
++        final long result = Math.min(defaultTimeout, target);
++        if (result < defaultTimeout) {
++            mFastFreezeCount.incrementAndGet();
++        }
++        return result;
++    }
++
++    /**
++     * Selects the compaction profile when a process transitions to frozen.
++     * Hot Top-5 apps keep anonymous pages warm via {@link CompactProfile#SOME} while the
++     * screen is on; cold apps and screen-off freezes use {@link CompactProfile#FULL}.
++     */
++    @GuardedBy("mProcLock")
++    CompactProfile getCompactionProfileOnFreeze(ProcessRecord app) {
++        if (!mMemScavengerEnabled) {
++            return CompactProfile.FULL;
++        }
++        mCompactionCount.incrementAndGet();
++        if (!mScreenOff && app != null && app.info != null) {
++            final String pkg = app.info.packageName;
++            if (pkg != null && mHotPackages.contains(pkg)) {
++                return CompactProfile.SOME;
++            }
++        }
++        return CompactProfile.FULL;
++    }
++
++    /**
++     * Non-blocking notification invoked when a process enters {@code SCHED_GROUP_TOP_APP}.
++     * Posts hot-app tracking and throttled pre-launch reclaim to {@link BackgroundThread}.
++     */
++    void onAppEnteringTopApp(ProcessRecord app) {
++        if (app == null) {
++            return;
++        }
++        final ApplicationInfo info = app.info;
++        if (info == null || info.packageName == null || !P8AppControlPolicy.isThirdPartyApp(info)) {
++            return;
++        }
++        if (isInputMethod(info.packageName)) {
++            return;
++        }
++        final Handler handler = mHandler;
++        if (handler == null) {
++            return;
++        }
++        final String pkg = info.packageName;
++        final int pid = app.getPid();
++        handler.post(() -> handleAppEnteringTopApp(pkg, pid));
++    }
++
++    void dump(PrintWriter pw) {
++        pw.println("P8OneMindManager:");
++        pw.println("  freezerEnabled=" + mFreezerEnabled);
++        pw.println("  screenOffFreezeEnabled=" + mScreenOffFreezeEnabled);
++        pw.println("  memScavengerEnabled=" + mMemScavengerEnabled);
++        pw.println("  reaperEnabled=" + mReaperEnabled);
++        pw.println("  screenOff=" + mScreenOff + " charging=" + mCharging);
++        pw.println("  whitelist=" + mWhitelist);
++        final ArraySet<String> hot = mHotPackages;
++        pw.println("  hotApps(" + hot.size() + ")=" + hot);
++        pw.println("  stats: frozen_now=" + mLastFrozenCount
++                + " fast_freezes=" + mFastFreezeCount.get()
++                + " compacts=" + mCompactionCount.get()
++                + " reaped=" + mReapedCount.get());
++    }
++
++    private void initOnBackgroundThread() {
++        reloadSettings();
++
++        final PowerManager pm = mContext.getSystemService(PowerManager.class);
++        mScreenOff = pm != null && !pm.isInteractive();
++        if (mScreenOff) {
++            mScreenOffSinceMs = SystemClock.elapsedRealtime();
++        }
++
++        final BatteryManager bm = mContext.getSystemService(BatteryManager.class);
++        mCharging = bm != null && bm.isCharging();
++        if (mCharging) {
++            mChargingSinceMs = SystemClock.elapsedRealtime();
++        }
++
++        refreshHotAppsFromUsageStats();
++        scheduleMaintenance(MAINTENANCE_INTERVAL_MS);
++        flushStatsIfNeeded(/* force= */ false);
++
++        if (mScreenOff && mCharging) {
++            scheduleChargingIdleDexopt();
++        }
++    }
++
++    private void reloadSettings() {
++        final ContentResolver resolver = mContext.getContentResolver();
++        mFreezerEnabled = Settings.Secure.getIntForUser(
++                resolver, KEY_FREEZER_ENABLED, 1, UserHandle.USER_SYSTEM) != 0;
++        mScreenOffFreezeEnabled = Settings.Secure.getIntForUser(
++                resolver, KEY_SCREENOFF_FREEZE, 1, UserHandle.USER_SYSTEM) != 0;
++        mMemScavengerEnabled = Settings.Secure.getIntForUser(
++                resolver, KEY_MEM_SCAVENGER, 1, UserHandle.USER_SYSTEM) != 0;
++        mReaperEnabled = Settings.Secure.getIntForUser(
++                resolver, KEY_REAPER_ENABLED, 1, UserHandle.USER_SYSTEM) != 0;
++        mWhitelist = parsePackageList(Settings.Secure.getStringForUser(
++                resolver, KEY_WHITELIST, UserHandle.USER_SYSTEM));
++    }
++
++    private void handleScreenOff() {
++        final Handler handler = mHandler;
++        mScreenOff = true;
++        mScreenOffSinceMs = SystemClock.elapsedRealtime();
++        if (handler == null) {
++            return;
++        }
++        handler.removeCallbacks(mScreenOffFreezeRunnable);
++        if (mScreenOffFreezeEnabled) {
++            handler.postDelayed(mScreenOffFreezeRunnable, SCREENOFF_FREEZE_DELAY_MS);
++        }
++        if (mCharging) {
++            scheduleChargingIdleDexopt();
++        }
++    }
++
++    private void handleScreenOn() {
++        final Handler handler = mHandler;
++        mScreenOff = false;
++        mScreenOffSinceMs = 0L;
++        if (handler == null) {
++            return;
++        }
++        handler.removeCallbacks(mScreenOffFreezeRunnable);
++        handler.removeCallbacks(mChargingIdleDexoptRunnable);
++        flushStatsIfNeeded(/* force= */ false);
++    }
++
++    private void handlePowerConnected() {
++        mCharging = true;
++        mChargingSinceMs = SystemClock.elapsedRealtime();
++        if (mScreenOff) {
++            scheduleChargingIdleDexopt();
++        }
++    }
++
++    private void handlePowerDisconnected() {
++        mCharging = false;
++        mChargingSinceMs = 0L;
++        final Handler handler = mHandler;
++        if (handler != null) {
++            handler.removeCallbacks(mChargingIdleDexoptRunnable);
++        }
++    }
++
++    private void scheduleChargingIdleDexopt() {
++        final Handler handler = mHandler;
++        if (handler == null || !mMemScavengerEnabled) {
++            return;
++        }
++        handler.removeCallbacks(mChargingIdleDexoptRunnable);
++        handler.postDelayed(mChargingIdleDexoptRunnable, CHARGING_IDLE_DEXOPT_DELAY_MS);
++    }
++
++    private void scheduleMaintenance(long delayMs) {
++        final Handler handler = mHandler;
++        if (handler == null) {
++            return;
++        }
++        handler.removeCallbacks(mMaintenanceRunnable);
++        handler.postDelayed(mMaintenanceRunnable, delayMs);
++    }
++
++    private void performScreenOffDeepFreeze() {
++        if (!mScreenOff || !mScreenOffFreezeEnabled) {
++            return;
++        }
++        final CachedAppOptimizer optimizer = getCachedAppOptimizer();
++        if (optimizer == null || !optimizer.useFreezer()) {
++            return;
++        }
++        int frozenRequested = 0;
++        synchronized (mService) {
++            synchronized (mProcLock) {
++                final ArrayList<ProcessRecord> lru = mService.mProcessList.getLruProcessesLOSP();
++                for (int i = lru.size() - 1; i >= 0; i--) {
++                    final ProcessRecord app = lru.get(i);
++                    if (isExemptFromOneMind(app)) {
++                        continue;
++                    }
++                    final ProcessCachedOptimizerRecord opt = app.mOptRecord;
++                    if (opt.isFrozen() || opt.shouldNotFreeze() || opt.isFreezeExempt()) {
++                        continue;
++                    }
++                    optimizer.freezeAppAsyncImmediateLSP(app);
++                    frozenRequested++;
++                }
++            }
++        }
++        if (frozenRequested > 0) {
++            mFastFreezeCount.addAndGet(frozenRequested);
++            Slog.i(TAG, "Screen-off deep freeze requested for " + frozenRequested + " cached apps");
++        }
++        flushStatsIfNeeded(/* force= */ false);
++    }
++
++    private void handleAppEnteringTopApp(String pkg, int launchingPid) {
++        final long nowWall = System.currentTimeMillis();
++        final long nowElapsed = SystemClock.elapsedRealtime();
++
++        HotAppEntry entry = mHotAppEntries.get(pkg);
++        if (entry == null) {
++            if (mHotAppEntries.size() >= MAX_HOT_APP_ENTRIES) {
++                pruneOldestHotAppEntry();
++            }
++            entry = new HotAppEntry(pkg);
++            mHotAppEntries.put(pkg, entry);
++        }
++        entry.launchCount++;
++        entry.lastUsedMs = nowWall;
++
++        if (nowElapsed - mLastHotRefreshMs >= HOT_APP_REFRESH_INTERVAL_MS) {
++            refreshHotAppsFromUsageStats();
++        } else {
++            publishHotPackages(nowWall);
++        }
++
++        if (!mMemScavengerEnabled) {
++            return;
++        }
++        if (mLastPreLaunchReclaimMs > 0
++                && nowElapsed - mLastPreLaunchReclaimMs < PRE_LAUNCH_RECLAIM_THROTTLE_MS) {
++            return;
++        }
++        final long memAvailKb = readMemAvailableKb();
++        if (memAvailKb >= 0 && memAvailKb < PRE_LAUNCH_MEM_AVAIL_THRESHOLD_KB) {
++            mLastPreLaunchReclaimMs = nowElapsed;
++            final int compacted = compactColdCachedProcesses(
++                    launchingPid, PRE_LAUNCH_COMPACT_MAX_PROCS);
++            if (compacted > 0) {
++                Slog.i(TAG, "Pre-launch reclaim compacted " + compacted
++                        + " cold apps (MemAvailable=" + (memAvailKb / 1024L) + "MB)");
++            }
++        }
++    }
++
++    private int compactColdCachedProcesses(int excludePid, int maxProcs) {
++        final CachedAppOptimizer optimizer = getCachedAppOptimizer();
++        if (optimizer == null || !optimizer.useCompaction()) {
++            return 0;
++        }
++        final ArraySet<String> hotSnapshot = mHotPackages;
++        int compacted = 0;
++        synchronized (mProcLock) {
++            final ArrayList<ProcessRecord> lru = mService.mProcessList.getLruProcessesLOSP();
++            final int size = lru.size();
++            // Index 0 is least recently used (coldest).
++            for (int i = 0; i < size && compacted < maxProcs; i++) {
++                final ProcessRecord proc = lru.get(i);
++                if (proc.getPid() <= 0 || proc.getPid() == excludePid) {
++                    continue;
++                }
++                if (isExemptFromOneMind(proc)) {
++                    continue;
++                }
++                if (hotSnapshot.contains(proc.info.packageName)) {
++                    continue;
++                }
++                if (proc.mOptRecord.hasPendingCompact()) {
++                    continue;
++                }
++                if (optimizer.compactApp(proc, CompactProfile.FULL, CompactSource.APP, false)) {
++                    compacted++;
++                }
++            }
++        }
++        if (compacted > 0) {
++            mCompactionCount.addAndGet(compacted);
++        }
++        return compacted;
++    }
++
++    private void maybeRunChargingIdleDexopt() {
++        if (!mMemScavengerEnabled || !mScreenOff || !mCharging) {
++            return;
++        }
++        final long now = SystemClock.elapsedRealtime();
++        if (mScreenOffSinceMs == 0L || now - mScreenOffSinceMs < CHARGING_IDLE_DEXOPT_DELAY_MS) {
++            return;
++        }
++        if (mChargingSinceMs == 0L || now - mChargingSinceMs < CHARGING_IDLE_DEXOPT_DELAY_MS) {
++            return;
++        }
++        if (mLastDexoptRunMs > 0L && now - mLastDexoptRunMs < CHARGING_IDLE_DEXOPT_INTERVAL_MS) {
++            return;
++        }
++        if (!mDexoptRunning.compareAndSet(false, true)) {
++            return;
++        }
++
++        // Reclaim cold cached apps first so dex2oat has headroom on 3 GB RAM.
++        compactColdCachedProcesses(/* excludePid= */ -1, PRE_LAUNCH_COMPACT_MAX_PROCS);
++
++        final ArraySet<String> hotSnapshot = mHotPackages;
++        final ArrayList<String> targets = new ArrayList<>(CHARGING_IDLE_DEXOPT_MAX_PKGS);
++        for (int i = 0; i < hotSnapshot.size() && targets.size() < CHARGING_IDLE_DEXOPT_MAX_PKGS;
++                i++) {
++            final String pkg = hotSnapshot.valueAt(i);
++            if (pkg != null && !mWhitelist.contains(pkg) && !isInputMethod(pkg)) {
++                targets.add(pkg);
++            }
++        }
++        if (targets.isEmpty()) {
++            mDexoptRunning.set(false);
++            return;
++        }
++
++        mLastDexoptRunMs = now;
++        final Thread worker = new Thread(() -> runChargingIdleDexoptWorker(targets),
++                "P8OneMindDexopt");
++        worker.setDaemon(true);
++        worker.start();
++    }
++
++    private void runChargingIdleDexoptWorker(ArrayList<String> targets) {
++        try {
++            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
++            final PackageManagerLocal pmLocal =
++                    LocalManagerRegistry.getManager(PackageManagerLocal.class);
++            final ArtManagerLocal artLocal =
++                    LocalManagerRegistry.getManager(ArtManagerLocal.class);
++            if (pmLocal == null || artLocal == null) {
++                Slog.i(TAG, "Charging-idle dexopt skipped: ArtManagerLocal unavailable; hot="
++                        + targets);
++                return;
++            }
++            final DexoptParams params = new DexoptParams.Builder(
++                    ReasonMapping.REASON_BG_DEXOPT,
++                    ArtFlags.FLAG_FOR_PRIMARY_DEX | ArtFlags.FLAG_SHOULD_INCLUDE_DEPENDENCIES)
++                    .setCompilerFilter("speed-profile")
++                    .setPriorityClass(ArtFlags.PRIORITY_BACKGROUND)
++                    .build();
++
++            for (int i = 0; i < targets.size(); i++) {
++                if (!mScreenOff || !mCharging || !mMemScavengerEnabled) {
++                    Slog.i(TAG, "Charging-idle dexopt aborted early (device active or unplugged)");
++                    return;
++                }
++                final String pkg = targets.get(i);
++                try (PackageManagerLocal.FilteredSnapshot snapshot =
++                             pmLocal.withFilteredSnapshot()) {
++                    final DexoptResult result = artLocal.dexoptPackage(snapshot, pkg, params);
++                    Slog.i(TAG, "Charging-idle speed-profile dexopt pkg=" + pkg
++                            + " status=" + result.getFinalStatus());
++                } catch (RuntimeException e) {
++                    Slog.w(TAG, "Charging-idle dexopt failed for " + pkg, e);
++                }
++            }
++        } catch (Throwable t) {
++            Slog.w(TAG, "Charging-idle dexopt worker error", t);
++        } finally {
++            mDexoptRunning.set(false);
++        }
++    }
++
++    private void runPeriodicMaintenance() {
++        try {
++            final long nowElapsed = SystemClock.elapsedRealtime();
++            if (nowElapsed - mLastHotRefreshMs >= HOT_APP_REFRESH_INTERVAL_MS) {
++                refreshHotAppsFromUsageStats();
++            }
++
++            auditBackgroundProcesses(nowElapsed);
++            flushStatsIfNeeded(/* force= */ false);
++        } finally {
++            scheduleMaintenance(MAINTENANCE_INTERVAL_MS);
++        }
++    }
++
++    private void auditBackgroundProcesses(long nowElapsed) {
++        final ArrayList<ProcSnapshot> candidates = new ArrayList<>();
++        int frozenNow = 0;
++
++        synchronized (mProcLock) {
++            final ArrayList<ProcessRecord> lru = mService.mProcessList.getLruProcessesLOSP();
++            for (int i = lru.size() - 1; i >= 0; i--) {
++                final ProcessRecord app = lru.get(i);
++                final boolean isFrozen = app.mOptRecord.isFrozen();
++                if (isFrozen) {
++                    frozenNow++;
++                }
++                if (!mReaperEnabled) {
++                    continue;
++                }
++                final int pid = app.getPid();
++                if (pid <= 0) {
++                    continue;
++                }
++                if (isExemptPackageOrProcess(app)) {
++                    continue;
++                }
++                final int curAdj = app.mState.getCurAdj();
++                // Strictly preserve foreground, visible, perceptible (audio/downloads), etc.
++                if (curAdj < ProcessList.SERVICE_ADJ) {
++                    continue;
++                }
++                candidates.add(new ProcSnapshot(
++                        app, pid, app.info.packageName, app.processName, curAdj, isFrozen));
++            }
++        }
++
++        mLastFrozenCount = frozenNow;
++
++        if (!mReaperEnabled) {
++            mRssStrikes.clear();
++            mCpuStrikes.clear();
++            mLastCpuTicks.clear();
++            mLastCpuSampleTimeMs = 0L;
++            return;
++        }
++
++        // All /proc I/O below runs lock-free outside AM locks.
++        final SparseIntArray livePids = new SparseIntArray(candidates.size());
++        final ArrayList<ReaperAction> actions = new ArrayList<>();
++        final long prevSampleMs = mLastCpuSampleTimeMs;
++        final long deltaMs = prevSampleMs > 0L ? nowElapsed - prevSampleMs : 0L;
++        final boolean validCpuDelta = deltaMs >= MIN_CPU_DELTA_MS && deltaMs <= MAX_CPU_DELTA_MS;
++        final boolean checkCpu = mScreenOff;
++
++        for (int i = 0; i < candidates.size(); i++) {
++            final ProcSnapshot snap = candidates.get(i);
++            final int pid = snap.pid;
++            livePids.put(pid, 1);
++
++            if (snap.curAdj >= ProcessList.CACHED_APP_MIN_ADJ) {
++                final long rssKb = readVmRssKb(pid);
++                if (rssKb > REAPER_RSS_THRESHOLD_KB) {
++                    final int strikes = mRssStrikes.get(pid, 0) + 1;
++                    mRssStrikes.put(pid, strikes);
++                    if (strikes == 2) {
++                        actions.add(new ReaperAction(snap, ReaperAction.FREEZE_AND_COMPACT,
++                                "rss=" + (rssKb / 1024L) + "MB strike=2"));
++                    } else if (strikes >= 3) {
++                        actions.add(new ReaperAction(snap, ReaperAction.KILL_RSS,
++                                "rss=" + (rssKb / 1024L) + "MB strike=" + strikes));
++                    }
++                } else if (rssKb >= 0L) {
++                    mRssStrikes.delete(pid);
++                }
++            } else {
++                mRssStrikes.delete(pid);
++            }
++
++            if (checkCpu && !snap.isFrozen) {
++                final long ticks = readCpuTicks(pid);
++                if (ticks >= 0L) {
++                    final long prevTicks = mLastCpuTicks.get(pid, -1L);
++                    mLastCpuTicks.put(pid, ticks);
++                    if (validCpuDelta && prevTicks >= 0L && ticks >= prevTicks) {
++                        final long deltaTicks = ticks - prevTicks;
++                        final long cpuPct = (deltaTicks * 1000L / mClockTicksPerSec)
++                                * 100L / deltaMs;
++                        if (cpuPct > REAPER_CPU_WARN_PCT) {
++                            final int strikes = mCpuStrikes.get(pid, 0) + 1;
++                            mCpuStrikes.put(pid, strikes);
++                            if (snap.curAdj >= ProcessList.CACHED_APP_MIN_ADJ) {
++                                if (strikes == 2) {
++                                    actions.add(new ReaperAction(snap,
++                                            ReaperAction.FREEZE_AND_COMPACT,
++                                            "cached_cpu=" + cpuPct + "% strike=2"));
++                                } else if (strikes >= 3) {
++                                    actions.add(new ReaperAction(snap, ReaperAction.KILL_CPU,
++                                            "cached_cpu=" + cpuPct + "% strike=" + strikes));
++                                }
++                            } else if (cpuPct > REAPER_CPU_BG_KILL_PCT && strikes >= 2) {
++                                actions.add(new ReaperAction(snap, ReaperAction.KILL_BG_CPU,
++                                        "screenoff_bg_cpu=" + cpuPct + "% strike=" + strikes));
++                            } else if (strikes == 1) {
++                                Slog.i(TAG, "High screen-off bg CPU: " + snap.processName
++                                        + " pid=" + pid + " adj=" + snap.curAdj
++                                        + " cpu=" + cpuPct + "%");
++                            }
++                        } else {
++                            mCpuStrikes.delete(pid);
++                        }
++                    }
++                }
++            } else {
++                mCpuStrikes.delete(pid);
++                mLastCpuTicks.delete(pid);
++            }
++        }
++
++        mLastCpuSampleTimeMs = checkCpu ? nowElapsed : 0L;
++        pruneSparseIntArray(mRssStrikes, livePids);
++        pruneSparseIntArray(mCpuStrikes, livePids);
++        pruneSparseLongArray(mLastCpuTicks, livePids);
++
++        if (!actions.isEmpty()) {
++            executeReaperActions(actions);
++        }
++    }
++
++    private void executeReaperActions(ArrayList<ReaperAction> actions) {
++        final CachedAppOptimizer optimizer = getCachedAppOptimizer();
++        final boolean canCompact = optimizer != null && optimizer.useCompaction();
++        final boolean canFreeze = optimizer != null && optimizer.useFreezer();
++
++        int reaped = 0;
++        int compacted = 0;
++
++        synchronized (mService) {
++            synchronized (mProcLock) {
++                for (int i = 0; i < actions.size(); i++) {
++                    final ReaperAction action = actions.get(i);
++                    final ProcessRecord app = action.snap.app;
++                    if (app.getPid() != action.snap.pid) {
++                        continue;
++                    }
++                    if (isExemptPackageOrProcess(app)) {
++                        continue;
++                    }
++                    final int curAdj = app.mState.getCurAdj();
++                    if (action.kind == ReaperAction.FREEZE_AND_COMPACT) {
++                        if (curAdj < ProcessList.CACHED_APP_MIN_ADJ) {
++                            continue;
++                        }
++                        if (canFreeze && !app.mOptRecord.isFrozen()
++                                && !app.mOptRecord.shouldNotFreeze()
++                                && !app.mOptRecord.isFreezeExempt()) {
++                            optimizer.freezeAppAsyncImmediateLSP(app);
++                        }
++                        if (canCompact && !app.mOptRecord.hasPendingCompact()
++                                && optimizer.compactApp(
++                                        app, CompactProfile.FULL, CompactSource.APP, true)) {
++                            compacted++;
++                        }
++                        Slog.i(TAG, "Reaper action FREEZE_AND_COMPACT " + app.processName
++                                + " pid=" + action.snap.pid + " " + action.detail);
++                    } else if (action.kind == ReaperAction.KILL_RSS) {
++                        if (curAdj < ProcessList.CACHED_APP_MIN_ADJ) {
++                            continue;
++                        }
++                        app.killLocked("p8_onemind_rss_reaper",
++                                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
++                                ApplicationExitInfo.SUBREASON_MEMORY_PRESSURE,
++                                false /* noisy */);
++                        reaped++;
++                        mRssStrikes.delete(action.snap.pid);
++                        Slog.i(TAG, "Reaped runaway cached RSS process " + app.processName
++                                + " pid=" + action.snap.pid + " " + action.detail);
++                    } else if (action.kind == ReaperAction.KILL_CPU) {
++                        if (curAdj < ProcessList.CACHED_APP_MIN_ADJ) {
++                            continue;
++                        }
++                        app.killLocked("p8_onemind_cpu_reaper",
++                                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
++                                ApplicationExitInfo.SUBREASON_EXCESSIVE_CPU,
++                                false /* noisy */);
++                        reaped++;
++                        mCpuStrikes.delete(action.snap.pid);
++                        Slog.i(TAG, "Reaped runaway cached CPU process " + app.processName
++                                + " pid=" + action.snap.pid + " " + action.detail);
++                    } else if (action.kind == ReaperAction.KILL_BG_CPU) {
++                        if (!mScreenOff || curAdj < ProcessList.SERVICE_ADJ
++                                || app.mServices.hasForegroundServices()) {
++                            continue;
++                        }
++                        app.killLocked("p8_onemind_bg_cpu_reaper",
++                                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
++                                ApplicationExitInfo.SUBREASON_EXCESSIVE_CPU,
++                                false /* noisy */);
++                        reaped++;
++                        mCpuStrikes.delete(action.snap.pid);
++                        Slog.i(TAG, "Reaped runaway screen-off bg CPU process " + app.processName
++                                + " pid=" + action.snap.pid + " " + action.detail);
++                    }
++                }
++            }
++        }
++
++        if (compacted > 0) {
++            mCompactionCount.addAndGet(compacted);
++        }
++        if (reaped > 0) {
++            mReapedCount.addAndGet(reaped);
++        }
++    }
++
++    private void refreshHotAppsFromUsageStats() {
++        mLastHotRefreshMs = SystemClock.elapsedRealtime();
++        final long nowWall = System.currentTimeMillis();
++        final UsageStatsManagerInternal usm =
++                LocalServices.getService(UsageStatsManagerInternal.class);
++        if (usm == null) {
++            publishHotPackages(nowWall);
++            return;
++        }
++        List<UsageStats> stats;
++        try {
++            stats = usm.queryUsageStatsForUser(
++                    UserHandle.USER_SYSTEM,
++                    UsageStatsManager.INTERVAL_DAILY,
++                    nowWall - HOT_APP_USAGE_WINDOW_MS,
++                    nowWall,
++                    /* obfuscateInstantApps= */ false);
++        } catch (RuntimeException e) {
++            Slog.w(TAG, "UsageStats query failed", e);
++            publishHotPackages(nowWall);
++            return;
++        }
++        if (stats == null || stats.isEmpty()) {
++            publishHotPackages(nowWall);
++            return;
++        }
++
++        final PackageManager pm = mContext.getPackageManager();
++        for (int i = 0; i < stats.size(); i++) {
++            final UsageStats us = stats.get(i);
++            if (us == null) {
++                continue;
++            }
++            final String pkg = us.getPackageName();
++            final long fgTime = us.getTotalTimeInForeground();
++            if (pkg == null || fgTime <= 0L || isInputMethod(pkg)) {
++                continue;
++            }
++            if (!isThirdPartyPackageName(pm, pkg)) {
++                continue;
++            }
++            HotAppEntry entry = mHotAppEntries.get(pkg);
++            if (entry == null) {
++                if (mHotAppEntries.size() >= MAX_HOT_APP_ENTRIES) {
++                    pruneOldestHotAppEntry();
++                }
++                entry = new HotAppEntry(pkg);
++                mHotAppEntries.put(pkg, entry);
++            }
++            entry.usageTimeMs = Math.max(entry.usageTimeMs, fgTime);
++            entry.lastUsedMs = Math.max(entry.lastUsedMs, us.getLastTimeUsed());
++        }
++        publishHotPackages(nowWall);
++    }
++
++    private void publishHotPackages(long nowWall) {
++        final int count = mHotAppEntries.size();
++        if (count == 0) {
++            return;
++        }
++        final ArrayList<HotAppEntry> ranked = new ArrayList<>(count);
++        for (int i = 0; i < count; i++) {
++            ranked.add(mHotAppEntries.valueAt(i));
++        }
++        Collections.sort(ranked, new Comparator<HotAppEntry>() {
++            @Override
++            public int compare(HotAppEntry a, HotAppEntry b) {
++                return Long.compare(scoreHotApp(b, nowWall), scoreHotApp(a, nowWall));
++            }
++        });
++        final ArraySet<String> next = new ArraySet<>(Math.min(HOT_APP_LIMIT, ranked.size()));
++        for (int i = 0; i < ranked.size() && next.size() < HOT_APP_LIMIT; i++) {
++            final String pkg = ranked.get(i).packageName;
++            if (!isInputMethod(pkg)) {
++                next.add(pkg);
++            }
++        }
++        mHotPackages = next;
++    }
++
++    private static long scoreHotApp(HotAppEntry entry, long nowWall) {
++        final long ageHours = Math.max(0L, (nowWall - entry.lastUsedMs) / DateUtils.HOUR_IN_MILLIS);
++        final long recencyBoost = ageHours < 24L ? 10L : (ageHours < 72L ? 5L : 1L);
++        return (entry.usageTimeMs / DateUtils.MINUTE_IN_MILLIS)
++                + (entry.launchCount * 5L)
++                + recencyBoost;
++    }
++
++    private void pruneOldestHotAppEntry() {
++        int oldestIdx = -1;
++        long oldestTime = Long.MAX_VALUE;
++        for (int i = 0; i < mHotAppEntries.size(); i++) {
++            final long t = mHotAppEntries.valueAt(i).lastUsedMs;
++            if (t < oldestTime) {
++                oldestTime = t;
++                oldestIdx = i;
++            }
++        }
++        if (oldestIdx >= 0) {
++            mHotAppEntries.removeAt(oldestIdx);
++        }
++    }
++
++    private void flushStatsIfNeeded(boolean force) {
++        final long nowElapsed = SystemClock.elapsedRealtime();
++        if (!force && mLastStatsFlushMs > 0L
++                && nowElapsed - mLastStatsFlushMs < STATS_FLUSH_MIN_INTERVAL_MS) {
++            return;
++        }
++        final String value = "frozen_now=" + mLastFrozenCount
++                + ",fast_freezes=" + mFastFreezeCount.get()
++                + ",compacts=" + mCompactionCount.get()
++                + ",reaped=" + mReapedCount.get()
++                + ",hot_apps=" + mHotPackages.size();
++        if (!force && value.equals(mLastStatsValue)) {
++            return;
++        }
++        try {
++            Settings.Global.putString(mContext.getContentResolver(), KEY_STATS_AM, value);
++            mLastStatsValue = value;
++            mLastStatsFlushMs = nowElapsed;
++        } catch (RuntimeException ignored) {
++            // Best-effort telemetry only.
++        }
++    }
++
++    private boolean isExemptPackageOrProcess(ProcessRecord app) {
++        if (app == null || app.info == null) {
++            return true;
++        }
++        if (app.isPersistent() || app.isolated || app.isSdkSandbox) {
++            return true;
++        }
++        if (!P8AppControlPolicy.isThirdPartyApp(app.info)) {
++            return true;
++        }
++        final String pkg = app.info.packageName;
++        if (pkg == null || pkg.isEmpty()) {
++            return true;
++        }
++        if (isInputMethod(pkg)) {
++            return true;
++        }
++        return mWhitelist.contains(pkg);
++    }
++
++    private boolean isInputMethod(String packageName) {
++        final P8AppControlPolicy policy = mService.mP8AppControlPolicy;
++        return policy != null && policy.isInputMethod(packageName);
++    }
++
++    private static boolean isThirdPartyPackageName(PackageManager pm, String pkg) {
++        if (pm == null || pkg == null) {
++            return false;
++        }
++        try {
++            final ApplicationInfo info = pm.getApplicationInfoAsUser(
++                    pkg, 0, UserHandle.USER_SYSTEM);
++            return P8AppControlPolicy.isThirdPartyApp(info);
++        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
++            return false;
++        }
++    }
++
++    private CachedAppOptimizer getCachedAppOptimizer() {
++        final OomAdjuster oomAdjuster = mService.mOomAdjuster;
++        return oomAdjuster != null ? oomAdjuster.mCachedAppOptimizer : null;
++    }
++
++    private static ArraySet<String> parsePackageList(String value) {
++        final ArraySet<String> result = new ArraySet<>();
++        if (value == null || value.isEmpty()) {
++            return result;
++        }
++        final String[] entries = value.split(",");
++        for (int i = 0; i < entries.length; i++) {
++            final String pkg = entries[i].trim();
++            if (!pkg.isEmpty()) {
++                result.add(pkg);
++            }
++        }
++        return result;
++    }
++
++    private static long readMemAvailableKb() {
++        try (BufferedReader br = new BufferedReader(new FileReader("/proc/meminfo"), 1024)) {
++            String line;
++            while ((line = br.readLine()) != null) {
++                if (line.startsWith("MemAvailable:")) {
++                    return parseFirstLongAfterColon(line);
++                }
++            }
++        } catch (IOException ignored) {
++            // Unavailable on restricted environments.
++        }
++        return -1L;
++    }
++
++    private static long readVmRssKb(int pid) {
++        try (BufferedReader br = new BufferedReader(
++                new FileReader("/proc/" + pid + "/status"), 1024)) {
++            String line;
++            while ((line = br.readLine()) != null) {
++                if (line.startsWith("VmRSS:")) {
++                    return parseFirstLongAfterColon(line);
++                }
++            }
++        } catch (IOException ignored) {
++            // Process may have exited.
++        }
++        return -1L;
++    }
++
++    private static long readCpuTicks(int pid) {
++        final String line;
++        try (BufferedReader br = new BufferedReader(
++                new FileReader("/proc/" + pid + "/stat"), 512)) {
++            line = br.readLine();
++        } catch (IOException ignored) {
++            return -1L;
++        }
++        if (line == null) {
++            return -1L;
++        }
++        final int closeParen = line.lastIndexOf(')');
++        if (closeParen < 0 || closeParen + 2 >= line.length()) {
++            return -1L;
++        }
++        // After ") ", field 0 is state, field 11 is utime (stat field 14), field 12 is stime (15).
++        int field = 0;
++        long utime = -1L;
++        long stime = -1L;
++        int pos = closeParen + 2;
++        final int len = line.length();
++        while (pos < len) {
++            while (pos < len && line.charAt(pos) == ' ') {
++                pos++;
++            }
++            if (pos >= len) {
++                break;
++            }
++            final int start = pos;
++            while (pos < len && line.charAt(pos) != ' ') {
++                pos++;
++            }
++            if (field == 11) {
++                utime = parseUnsignedLong(line, start, pos);
++            } else if (field == 12) {
++                stime = parseUnsignedLong(line, start, pos);
++                break;
++            }
++            field++;
++        }
++        if (utime < 0L || stime < 0L) {
++            return -1L;
++        }
++        return utime + stime;
++    }
++
++    private static long parseFirstLongAfterColon(String line) {
++        final int colon = line.indexOf(':');
++        if (colon < 0) {
++            return -1L;
++        }
++        int pos = colon + 1;
++        final int len = line.length();
++        while (pos < len && (line.charAt(pos) == ' ' || line.charAt(pos) == '\t')) {
++            pos++;
++        }
++        int end = pos;
++        while (end < len && line.charAt(end) >= '0' && line.charAt(end) <= '9') {
++            end++;
++        }
++        if (end == pos) {
++            return -1L;
++        }
++        return parseUnsignedLong(line, pos, end);
++    }
++
++    private static long parseUnsignedLong(String s, int start, int end) {
++        long val = 0L;
++        for (int i = start; i < end; i++) {
++            final char c = s.charAt(i);
++            if (c < '0' || c > '9') {
++                return -1L;
++            }
++            val = val * 10L + (c - '0');
++        }
++        return val;
++    }
++
++    private static void pruneSparseIntArray(SparseIntArray target, SparseIntArray livePids) {
++        for (int i = target.size() - 1; i >= 0; i--) {
++            if (livePids.indexOfKey(target.keyAt(i)) < 0) {
++                target.removeAt(i);
++            }
++        }
++    }
++
++    private static void pruneSparseLongArray(SparseLongArray target, SparseIntArray livePids) {
++        for (int i = target.size() - 1; i >= 0; i--) {
++            if (livePids.indexOfKey(target.keyAt(i)) < 0) {
++                target.removeAt(i);
++            }
++        }
++    }
++
++    private static final class HotAppEntry {
++        final String packageName;
++        long lastUsedMs;
++        int launchCount;
++        long usageTimeMs;
++
++        HotAppEntry(String packageName) {
++            this.packageName = packageName;
++        }
++    }
++
++    private static final class ProcSnapshot {
++        final ProcessRecord app;
++        final int pid;
++        final String packageName;
++        final String processName;
++        final int curAdj;
++        final boolean isFrozen;
++
++        ProcSnapshot(ProcessRecord app, int pid, String packageName, String processName,
++                int curAdj, boolean isFrozen) {
++            this.app = app;
++            this.pid = pid;
++            this.packageName = packageName;
++            this.processName = processName;
++            this.curAdj = curAdj;
++            this.isFrozen = isFrozen;
++        }
++    }
++
++    private static final class ReaperAction {
++        static final int FREEZE_AND_COMPACT = 1;
++        static final int KILL_RSS = 2;
++        static final int KILL_CPU = 3;
++        static final int KILL_BG_CPU = 4;
++
++        final ProcSnapshot snap;
++        final int kind;
++        final String detail;
++
++        ReaperAction(ProcSnapshot snap, int kind, String detail) {
++            this.snap = snap;
++            this.kind = kind;
++            this.detail = detail;
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/am/P8UiFirstManager.java b/services/core/java/com/android/server/am/P8UiFirstManager.java
+new file mode 100644
+index 000000000000..6679051a24ff
+--- /dev/null
++++ b/services/core/java/com/android/server/am/P8UiFirstManager.java
+@@ -0,0 +1,334 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.am;
++
++import android.content.ContentResolver;
++import android.content.Context;
++import android.database.ContentObserver;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.Process;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.util.Slog;
++import android.util.SparseIntArray;
++
++import com.android.internal.os.BackgroundThread;
++
++import java.io.File;
++import java.io.FileNotFoundException;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.PrintWriter;
++import java.nio.charset.StandardCharsets;
++
++/**
++ * Lenovo P8 UIFirst UX thread marker.
++ *
++ * Marks the current top app's UI thread and RenderThread (plus SurfaceFlinger's main thread)
++ * via the kernel {@code /sys/kernel/p8_uifirst} sysfs interface. All notifications called under
++ * the ActivityManager or process locks only post work to {@link BackgroundThread}, which
++ * exclusively owns {@link #mMarkedTopApps} and performs all sysfs writes lock-free.
++ */
++final class P8UiFirstManager {
++    static final String TAG = "P8UiFirst";
++    static final String KEY_UIFIRST_ENABLED = "p8_uifirst_enabled";
++
++    private static final String SYSFS_ENABLE = "/sys/kernel/p8_uifirst/enable";
++    private static final String SYSFS_UX_TID = "/sys/kernel/p8_uifirst/ux_tid";
++    private static final String SURFACEFLINGER_CMD = "/system/bin/surfaceflinger";
++
++    private final Context mContext;
++
++    private volatile Handler mHandler;
++    private ContentObserver mObserver;
++
++    // Written exclusively on BackgroundThread; read lock-free via volatile.
++    private volatile boolean mEnabled = true;
++    private volatile boolean mSysfsAvailable;
++    private volatile int mSurfaceFlingerPid;
++    private volatile SparseIntArray mMarkedTopAppsSnapshot = new SparseIntArray();
++
++    // Owned exclusively by BackgroundThread (no lock needed).
++    private final SparseIntArray mMarkedTopApps = new SparseIntArray();
++    private boolean mLoggedMissingUxTid;
++    private boolean mLoggedMissingEnable;
++
++    P8UiFirstManager(Context context) {
++        mContext = context;
++    }
++
++    void systemReady() {
++        final Handler handler = BackgroundThread.getHandler();
++        mHandler = handler;
++        mObserver = new ContentObserver(handler) {
++            @Override
++            public void onChange(boolean selfChange) {
++                reloadEnabled();
++            }
++
++            @Override
++            public void onChange(boolean selfChange, Uri uri) {
++                reloadEnabled();
++            }
++        };
++        final ContentResolver resolver = mContext.getContentResolver();
++        resolver.registerContentObserver(
++                Settings.Secure.getUriFor(KEY_UIFIRST_ENABLED), false, mObserver);
++
++        handler.post(this::initOnBackgroundThread);
++    }
++
++    /**
++     * Notifies that a process entered or left {@link ProcessList#SCHED_GROUP_TOP_APP}.
++     * Must be non-blocking: posts all state updates and sysfs writes to {@link BackgroundThread}.
++     */
++    void onProcessSchedGroupChanged(int pid, int renderThreadTid, boolean isTopApp) {
++        if (pid <= 0) {
++            return;
++        }
++        final Handler handler = mHandler;
++        if (handler == null) {
++            return;
++        }
++        handler.post(() -> handleProcessSchedGroupChanged(pid, renderThreadTid, isTopApp));
++    }
++
++    /**
++     * Notifies that a process registered its RenderThread TID.
++     * Must be non-blocking: posts all state updates and sysfs writes to {@link BackgroundThread}.
++     */
++    void onRenderThreadRegistered(int pid, int renderThreadTid, boolean isTopApp) {
++        if (pid <= 0 || renderThreadTid <= 0) {
++            return;
++        }
++        final Handler handler = mHandler;
++        if (handler == null) {
++            return;
++        }
++        handler.post(() -> handleRenderThreadRegistered(pid, renderThreadTid, isTopApp));
++    }
++
++    /**
++     * Notifies that a process died so any tracked UX TIDs can be cleared.
++     * Must be non-blocking: posts all state updates and sysfs writes to {@link BackgroundThread}.
++     */
++    void onProcessDied(int pid) {
++        if (pid <= 0) {
++            return;
++        }
++        final Handler handler = mHandler;
++        if (handler == null) {
++            return;
++        }
++        handler.post(() -> handleProcessDied(pid));
++    }
++
++    void dump(PrintWriter pw) {
++        pw.println("P8UiFirstManager:");
++        pw.println("  enabled=" + mEnabled);
++        pw.println("  sysfsAvailable=" + mSysfsAvailable
++                + " (enable=" + SYSFS_ENABLE + ", ux_tid=" + SYSFS_UX_TID + ")");
++        pw.println("  surfaceFlingerPid=" + mSurfaceFlingerPid);
++        final SparseIntArray snapshot = mMarkedTopAppsSnapshot;
++        final int count = snapshot.size();
++        pw.println("  markedTopApps=" + count);
++        for (int i = 0; i < count; i++) {
++            final int pid = snapshot.keyAt(i);
++            final int rtTid = snapshot.valueAt(i);
++            pw.println("    pid=" + pid + (rtTid > 0 ? " rtTid=" + rtTid : " rtTid=none"));
++        }
++    }
++
++    private void initOnBackgroundThread() {
++        final boolean uxTidExists = new File(SYSFS_UX_TID).exists();
++        mSysfsAvailable = uxTidExists;
++        if (!uxTidExists) {
++            logMissingUxTidOnce();
++            return;
++        }
++
++        final boolean enabled = readEnabledSetting();
++        mEnabled = enabled;
++        writeEnableSysfs(enabled);
++
++        if (enabled) {
++            markSurfaceFlinger();
++        }
++    }
++
++    private void reloadEnabled() {
++        final boolean wasEnabled = mEnabled;
++        final boolean enabled = readEnabledSetting();
++        mEnabled = enabled;
++
++        if (!mSysfsAvailable) {
++            return;
++        }
++        writeEnableSysfs(enabled);
++        if (!wasEnabled && enabled) {
++            markSurfaceFlinger();
++            replayMarkedTopApps();
++        }
++    }
++
++    private boolean readEnabledSetting() {
++        return Settings.Secure.getIntForUser(
++                mContext.getContentResolver(),
++                KEY_UIFIRST_ENABLED,
++                1,
++                UserHandle.USER_SYSTEM) != 0;
++    }
++
++    private void markSurfaceFlinger() {
++        int sfPid = mSurfaceFlingerPid;
++        if (sfPid <= 0) {
++            final int[] pids = Process.getPidsForCommands(new String[]{SURFACEFLINGER_CMD});
++            if (pids != null && pids.length > 0 && pids[0] > 0) {
++                sfPid = pids[0];
++                mSurfaceFlingerPid = sfPid;
++            }
++        }
++        if (sfPid > 0 && mSysfsAvailable && mEnabled) {
++            writeSysfs(SYSFS_UX_TID, "+" + sfPid);
++        }
++    }
++
++    private void replayMarkedTopApps() {
++        final int count = mMarkedTopApps.size();
++        for (int i = 0; i < count; i++) {
++            final int pid = mMarkedTopApps.keyAt(i);
++            final int rtTid = mMarkedTopApps.valueAt(i);
++            writePair(pid, rtTid, /* add= */ true);
++        }
++    }
++
++    private void handleProcessSchedGroupChanged(int pid, int renderThreadTid, boolean isTopApp) {
++        final int rtTid = renderThreadTid > 0 ? renderThreadTid : 0;
++        final int idx = mMarkedTopApps.indexOfKey(pid);
++        if (isTopApp) {
++            if (idx < 0) {
++                mMarkedTopApps.put(pid, rtTid);
++                publishSnapshot();
++                if (mEnabled) {
++                    writePair(pid, rtTid, /* add= */ true);
++                }
++            } else {
++                final int prevRtTid = mMarkedTopApps.valueAt(idx);
++                if (rtTid > 0 && rtTid != prevRtTid) {
++                    mMarkedTopApps.put(pid, rtTid);
++                    publishSnapshot();
++                    if (mEnabled) {
++                        writeRenderThreadUpdate(prevRtTid, rtTid);
++                    }
++                }
++            }
++        } else if (idx >= 0) {
++            final int prevRtTid = mMarkedTopApps.valueAt(idx);
++            mMarkedTopApps.removeAt(idx);
++            publishSnapshot();
++            if (mEnabled) {
++                writePair(pid, prevRtTid, /* add= */ false);
++            }
++        }
++    }
++
++    private void handleRenderThreadRegistered(int pid, int renderThreadTid, boolean isTopApp) {
++        if (!isTopApp) {
++            return;
++        }
++        final int idx = mMarkedTopApps.indexOfKey(pid);
++        if (idx < 0) {
++            mMarkedTopApps.put(pid, renderThreadTid);
++            publishSnapshot();
++            if (mEnabled) {
++                writePair(pid, renderThreadTid, /* add= */ true);
++            }
++        } else {
++            final int prevRtTid = mMarkedTopApps.valueAt(idx);
++            if (prevRtTid != renderThreadTid) {
++                mMarkedTopApps.put(pid, renderThreadTid);
++                publishSnapshot();
++                if (mEnabled) {
++                    writeRenderThreadUpdate(prevRtTid, renderThreadTid);
++                }
++            }
++        }
++    }
++
++    private void handleProcessDied(int pid) {
++        final int idx = mMarkedTopApps.indexOfKey(pid);
++        if (idx < 0) {
++            return;
++        }
++        final int prevRtTid = mMarkedTopApps.valueAt(idx);
++        mMarkedTopApps.removeAt(idx);
++        publishSnapshot();
++        if (mEnabled) {
++            writePair(pid, prevRtTid, /* add= */ false);
++        }
++    }
++
++    private void publishSnapshot() {
++        mMarkedTopAppsSnapshot = mMarkedTopApps.clone();
++    }
++
++    private void writePair(int pid, int rtTid, boolean add) {
++        final String sign = add ? "+" : "-";
++        final String payload = rtTid > 0
++                ? sign + pid + " " + sign + rtTid
++                : sign + pid;
++        writeSysfs(SYSFS_UX_TID, payload);
++    }
++
++    private void writeRenderThreadUpdate(int prevRtTid, int newRtTid) {
++        final String payload = prevRtTid > 0
++                ? "-" + prevRtTid + " +" + newRtTid
++                : "+" + newRtTid;
++        writeSysfs(SYSFS_UX_TID, payload);
++    }
++
++    private void writeEnableSysfs(boolean enabled) {
++        writeSysfs(SYSFS_ENABLE, enabled ? "1" : "0");
++    }
++
++    private void writeSysfs(String path, String value) {
++        if (!mSysfsAvailable) {
++            return;
++        }
++        try (FileOutputStream fos = new FileOutputStream(path)) {
++            fos.write(value.getBytes(StandardCharsets.UTF_8));
++        } catch (FileNotFoundException e) {
++            if (SYSFS_UX_TID.equals(path)) {
++                mSysfsAvailable = false;
++                logMissingUxTidOnce();
++            } else if (!mLoggedMissingEnable) {
++                mLoggedMissingEnable = true;
++                Slog.i(TAG, "Sysfs " + path + " not found");
++            }
++        } catch (IOException e) {
++            // Thread may have exited before write or kernel rejected stale tid; ignore quietly.
++        }
++    }
++
++    private void logMissingUxTidOnce() {
++        if (!mLoggedMissingUxTid) {
++            mLoggedMissingUxTid = true;
++            Slog.i(TAG, "Sysfs " + SYSFS_UX_TID + " not found; UIFirst marking disabled");
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/power/PowerManagerService.java b/services/core/java/com/android/server/power/PowerManagerService.java
+index da2b6ab0efc3..085d2cac113a 100644
+--- a/services/core/java/com/android/server/power/PowerManagerService.java
++++ b/services/core/java/com/android/server/power/PowerManagerService.java
+@@ -51,12 +51,15 @@ import android.compat.annotation.ChangeId;
+ import android.compat.annotation.EnabledSince;
+ import android.content.AttributionSource;
+ import android.content.BroadcastReceiver;
++import android.content.ComponentName;
+ import android.content.ContentResolver;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
+ import android.content.PermissionChecker;
++import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageManager;
++import android.content.pm.PackageManagerInternal;
+ import android.content.res.Resources;
+ import android.database.ContentObserver;
+ import android.hardware.Sensor;
+@@ -107,7 +110,9 @@ import android.provider.Settings.SettingNotFoundException;
+ import android.service.dreams.DreamManagerInternal;
+ import android.sysprop.PowerProperties;
+ import android.telephony.TelephonyManager;
++import android.text.TextUtils;
+ import android.util.ArrayMap;
++import android.util.ArraySet;
+ import android.util.IntArray;
+ import android.util.KeyValueListParser;
+ import android.util.LongArray;
+@@ -160,11 +165,15 @@ import java.lang.annotation.RetentionPolicy;
+ import java.text.SimpleDateFormat;
+ import java.util.ArrayList;
+ import java.util.Arrays;
++import java.util.Collections;
+ import java.util.Date;
+ import java.util.List;
+ import java.util.NoSuchElementException;
+ import java.util.Objects;
++import java.util.Set;
+ import java.util.concurrent.Executor;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicInteger;
+ 
+ /**
+  * The power manager service is responsible for coordinating power management
+@@ -409,6 +418,53 @@ public final class PowerManagerService extends SystemService
+     // The time we decided to do next long check.
+     private long mNotifyLongNextCheck;
+ 
++    // P8 OneMind runaway background partial wakelock hosting (screen-off, non-charging).
++    private static final String P8_KEY_REAPER_ENABLED = "p8_onemind_reaper_enabled";
++    private static final String P8_KEY_WHITELIST = "p8_onemind_whitelist";
++    private static final String P8_KEY_STATS_WL = "p8_onemind_stats_wl";
++    private static final long P8_WAKELOCK_AUDIT_INTERVAL_MS = 60_000L;
++    private static final long P8_WAKELOCK_RUNAWAY_TIMEOUT_MS = 600_000L;
++    private static final long P8_STATS_WRITE_INTERVAL_MS = 30_000L;
++    private static final int P8_SYSTEM_APP_CACHE_MAX = 256;
++
++    private volatile boolean mP8ReaperEnabled = true;
++    private volatile Set<String> mP8Whitelist = Collections.emptySet();
++    private volatile String mP8DefaultImePkg = null;
++    private PackageManagerInternal mP8PackageManagerInternal;
++    private final ArrayMap<String, Boolean> mP8SystemAppCache = new ArrayMap<>();
++    @GuardedBy("mLock")
++    private boolean mP8AuditScheduled = false;
++    private final AtomicInteger mP8HostedWakeLocksCount = new AtomicInteger(0);
++    private final AtomicBoolean mP8StatsFlushScheduled = new AtomicBoolean(false);
++    private final Runnable mP8FlushStatsRunnable = this::flushP8Stats;
++
++    private void flushP8Stats() {
++        mP8StatsFlushScheduled.set(false);
++        try {
++            Settings.Global.putInt(mContext.getContentResolver(),
++                    P8_KEY_STATS_WL, mP8HostedWakeLocksCount.get());
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to write " + P8_KEY_STATS_WL, e);
++        }
++    }
++    private final Runnable mP8ReaperAuditRunnable = () -> {
++        int newlyHosted = 0;
++        synchronized (mLock) {
++            mP8AuditScheduled = false;
++            if (PowerManagerInternal.isInteractive(getGlobalWakefulnessLocked())) {
++                return;
++            }
++            newlyHosted = runP8WakeLockAuditLocked();
++            if (mP8ReaperEnabled) {
++                scheduleP8WakeLockAuditLocked();
++            }
++        }
++        if (newlyHosted > 0) {
++            mP8HostedWakeLocksCount.addAndGet(newlyHosted);
++            scheduleP8StatsFlushAsync();
++        }
++    };
++
+     // If true, instructs the display controller to wait for the proximity sensor to
+     // go negative before turning the screen on.
+     private boolean mRequestWaitForNegativeProximity;
+@@ -1409,6 +1465,7 @@ public final class PowerManagerService extends SystemService
+             mDisplayManagerInternal = getLocalService(DisplayManagerInternal.class);
+             mPolicy = getLocalService(WindowManagerPolicy.class);
+             mBatteryManagerInternal = getLocalService(BatteryManagerInternal.class);
++            mP8PackageManagerInternal = getLocalService(PackageManagerInternal.class);
+             mAttentionDetector.systemReady(mContext);
+ 
+             SensorManager sensorManager = new SystemSensorManager(mContext, mHandler.getLooper());
+@@ -1538,6 +1595,8 @@ public final class PowerManagerService extends SystemService
+                 Settings.Global.DEVICE_DEMO_MODE),
+                 false, mSettingsObserver, UserHandle.USER_SYSTEM);
+ 
++        initP8ReaperObserver(resolver);
++
+         // Register for Lineage settings changes.
+         resolver.registerContentObserver(LineageSettings.System.getUriFor(
+                 LineageSettings.System.PROXIMITY_ON_WAKE),
+@@ -2468,6 +2527,8 @@ public final class PowerManagerService extends SystemService
+             // Phase 3: Handle post-wakefulness change bookkeeping.
+             switch (newWakefulness) {
+                 case WAKEFULNESS_AWAKE:
++                    cancelP8WakeLockAuditLocked();
++                    restoreP8HostedWakeLocksLocked(false);
+                     mNotifier.onWakeUp(reason, details, uid, opPackageName, opUid);
+                     if (sQuiescent) {
+                         mDirty |= DIRTY_QUIESCENT;
+@@ -2477,6 +2538,7 @@ public final class PowerManagerService extends SystemService
+                 case WAKEFULNESS_ASLEEP:
+                     // fallthrough
+                 case WAKEFULNESS_DOZING:
++                    scheduleP8WakeLockAuditLocked();
+                     if (!isInteractive(currentWakefulness)) {
+                         // TODO(b/215518989): remove this once transactions are in place
+                         break;
+@@ -4565,6 +4627,9 @@ public final class PowerManagerService extends SystemService
+                     }
+                 }
+             }
++            if (wakeLock.mP8HostedDisabled) {
++                disabled = true;
++            }
+             return wakeLock.setDisabled(disabled);
+         } else if (mDisableScreenWakeLocksWhileCached && isScreenLock(wakeLock)) {
+             boolean disabled = false;
+@@ -5554,6 +5619,245 @@ public final class PowerManagerService extends SystemService
+         }
+     }
+ 
++    private void initP8ReaperObserver(ContentResolver resolver) {
++        final Handler bgHandler = BackgroundThread.getHandler();
++        final ContentObserver observer = new ContentObserver(bgHandler) {
++            @Override
++            public void onChange(boolean selfChange, Uri uri) {
++                loadP8ReaperSettings(resolver);
++                mHandler.post(() -> {
++                    synchronized (mLock) {
++                        if (!mP8ReaperEnabled) {
++                            cancelP8WakeLockAuditLocked();
++                            restoreP8HostedWakeLocksLocked(true);
++                        } else {
++                            restoreWhitelistedP8WakeLocksLocked();
++                            if (!PowerManagerInternal.isInteractive(
++                                    getGlobalWakefulnessLocked())) {
++                                scheduleP8WakeLockAuditLocked();
++                            }
++                        }
++                    }
++                });
++            }
++        };
++        try {
++            resolver.registerContentObserver(Settings.Secure.getUriFor(P8_KEY_REAPER_ENABLED),
++                    false, observer, UserHandle.USER_SYSTEM);
++            resolver.registerContentObserver(Settings.Secure.getUriFor(P8_KEY_WHITELIST),
++                    false, observer, UserHandle.USER_SYSTEM);
++            resolver.registerContentObserver(
++                    Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
++                    false, observer, UserHandle.USER_SYSTEM);
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to register P8 reaper observers", e);
++        }
++        bgHandler.post(() -> loadP8ReaperSettings(resolver));
++    }
++
++    private void loadP8ReaperSettings(ContentResolver resolver) {
++        try {
++            mP8ReaperEnabled = Settings.Secure.getIntForUser(
++                    resolver, P8_KEY_REAPER_ENABLED, 1, UserHandle.USER_SYSTEM) != 0;
++            mP8Whitelist = parseP8PackageList(Settings.Secure.getStringForUser(
++                    resolver, P8_KEY_WHITELIST, UserHandle.USER_SYSTEM));
++            mP8DefaultImePkg = parseP8ComponentPackage(Settings.Secure.getStringForUser(
++                    resolver, Settings.Secure.DEFAULT_INPUT_METHOD, UserHandle.USER_SYSTEM));
++        } catch (Exception e) {
++            Slog.w(TAG, "Failed to load P8 reaper settings", e);
++        }
++    }
++
++    private static Set<String> parseP8PackageList(String raw) {
++        if (TextUtils.isEmpty(raw)) {
++            return Collections.emptySet();
++        }
++        final ArraySet<String> set = new ArraySet<>();
++        for (String token : raw.split(",")) {
++            final String pkg = token.trim();
++            if (!pkg.isEmpty()) {
++                set.add(pkg);
++            }
++        }
++        return set.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(set);
++    }
++
++    private static String parseP8ComponentPackage(String component) {
++        if (TextUtils.isEmpty(component)) {
++            return null;
++        }
++        final ComponentName cn = ComponentName.unflattenFromString(component);
++        if (cn != null) {
++            return cn.getPackageName();
++        }
++        final int slash = component.indexOf('/');
++        return slash > 0 ? component.substring(0, slash) : component;
++    }
++
++    private static boolean isP8ProtectedWakeLockTag(String tag) {
++        if (tag == null) {
++            return false;
++        }
++        return tag.contains("AudioMix")
++                || tag.contains("AudioIn")
++                || tag.contains("MediaPlayer")
++                || tag.contains("ExoPlayer")
++                || tag.contains("DownloadManager");
++    }
++
++    private boolean isP8SystemApp(String pkg, int userId) {
++        final String cacheKey = userId + ":" + pkg;
++        synchronized (mP8SystemAppCache) {
++            final Boolean cached = mP8SystemAppCache.get(cacheKey);
++            if (cached != null) {
++                return cached;
++            }
++        }
++        if (mP8PackageManagerInternal == null) {
++            return false;
++        }
++        boolean isSystem = false;
++        try {
++            final ApplicationInfo ai = mP8PackageManagerInternal.getApplicationInfo(
++                    pkg, 0, Process.SYSTEM_UID, userId);
++            if (ai != null) {
++                isSystem = (ai.flags & (ApplicationInfo.FLAG_SYSTEM
++                        | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
++            }
++        } catch (Exception e) {
++            return false;
++        }
++        synchronized (mP8SystemAppCache) {
++            if (mP8SystemAppCache.size() >= P8_SYSTEM_APP_CACHE_MAX) {
++                mP8SystemAppCache.clear();
++            }
++            mP8SystemAppCache.put(cacheKey, isSystem);
++        }
++        return isSystem;
++    }
++
++    @GuardedBy("mLock")
++    private void scheduleP8WakeLockAuditLocked() {
++        if (!mSystemReady || !mP8ReaperEnabled || mP8AuditScheduled || mHandler == null) {
++            return;
++        }
++        mP8AuditScheduled = true;
++        mHandler.postDelayed(mP8ReaperAuditRunnable, P8_WAKELOCK_AUDIT_INTERVAL_MS);
++    }
++
++    @GuardedBy("mLock")
++    private void cancelP8WakeLockAuditLocked() {
++        if (!mP8AuditScheduled || mHandler == null) {
++            return;
++        }
++        mHandler.removeCallbacks(mP8ReaperAuditRunnable);
++        mP8AuditScheduled = false;
++    }
++
++    @GuardedBy("mLock")
++    private int runP8WakeLockAuditLocked() {
++        if (!mSystemReady || !mP8ReaperEnabled || mIsPowered) {
++            return 0;
++        }
++        final long nowUptime = mClock.uptimeMillis();
++        boolean changed = false;
++        int newlyHosted = 0;
++        final int numWakeLocks = mWakeLocks.size();
++        for (int i = 0; i < numWakeLocks; i++) {
++            final WakeLock wl = mWakeLocks.get(i);
++            if ((wl.mFlags & PowerManager.WAKE_LOCK_LEVEL_MASK)
++                    != PowerManager.PARTIAL_WAKE_LOCK) {
++                continue;
++            }
++            if (wl.mDisabled || wl.mP8HostedDisabled || wl.mAcquireTime <= 0) {
++                continue;
++            }
++            if (wl.mOwnerUid < Process.FIRST_APPLICATION_UID
++                    || UserHandle.isCore(wl.mOwnerUid)) {
++                continue;
++            }
++            final String pkg = wl.mPackageName;
++            if (pkg == null
++                    || pkg.equals(mP8DefaultImePkg)
++                    || mP8Whitelist.contains(pkg)
++                    || isP8ProtectedWakeLockTag(wl.mTag)
++                    || isP8SystemApp(pkg, UserHandle.getUserId(wl.mOwnerUid))) {
++                continue;
++            }
++            if ((nowUptime - wl.mAcquireTime) >= P8_WAKELOCK_RUNAWAY_TIMEOUT_MS) {
++                wl.mP8HostedDisabled = true;
++                if (wl.setDisabled(true)) {
++                    notifyWakeLockReleasedLocked(wl);
++                    changed = true;
++                }
++                newlyHosted++;
++                Slog.i(TAG, "P8OneMind hosted runaway partial wakelock: "
++                        + pkg + " tag=" + wl.mTag);
++            }
++        }
++        if (changed) {
++            mDirty |= DIRTY_WAKE_LOCKS;
++            updatePowerStateLocked();
++        }
++        return newlyHosted;
++    }
++
++    @GuardedBy("mLock")
++    private void restoreP8HostedWakeLocksLocked(boolean updatePowerState) {
++        boolean changed = false;
++        final int numWakeLocks = mWakeLocks.size();
++        for (int i = 0; i < numWakeLocks; i++) {
++            final WakeLock wl = mWakeLocks.get(i);
++            if (!wl.mP8HostedDisabled) {
++                continue;
++            }
++            wl.mP8HostedDisabled = false;
++            if (setWakeLockDisabledStateLocked(wl) && !wl.mDisabled) {
++                notifyWakeLockAcquiredLocked(wl);
++                changed = true;
++            }
++        }
++        if (changed) {
++            mDirty |= DIRTY_WAKE_LOCKS;
++            if (updatePowerState) {
++                updatePowerStateLocked();
++            }
++        }
++    }
++
++    @GuardedBy("mLock")
++    private void restoreWhitelistedP8WakeLocksLocked() {
++        boolean changed = false;
++        final Set<String> whitelist = mP8Whitelist;
++        final String imePkg = mP8DefaultImePkg;
++        final int numWakeLocks = mWakeLocks.size();
++        for (int i = 0; i < numWakeLocks; i++) {
++            final WakeLock wl = mWakeLocks.get(i);
++            if (!wl.mP8HostedDisabled) {
++                continue;
++            }
++            final String pkg = wl.mPackageName;
++            if (pkg != null && (whitelist.contains(pkg) || pkg.equals(imePkg))) {
++                wl.mP8HostedDisabled = false;
++                if (setWakeLockDisabledStateLocked(wl) && !wl.mDisabled) {
++                    notifyWakeLockAcquiredLocked(wl);
++                    changed = true;
++                }
++            }
++        }
++        if (changed) {
++            mDirty |= DIRTY_WAKE_LOCKS;
++            updatePowerStateLocked();
++        }
++    }
++
++    private void scheduleP8StatsFlushAsync() {
++        if (mP8StatsFlushScheduled.compareAndSet(false, true)) {
++            BackgroundThread.getHandler().postDelayed(
++                    mP8FlushStatsRunnable, P8_STATS_WRITE_INTERVAL_MS);
++        }
++    }
++
+     private final class SettingsObserver extends ContentObserver {
+         public SettingsObserver(Handler handler) {
+             super(handler);
+@@ -5630,6 +5934,7 @@ public final class PowerManagerService extends SystemService
+         public boolean mNotifiedAcquired;
+         public boolean mNotifiedLong;
+         public boolean mDisabled;
++        public boolean mP8HostedDisabled;
+         public IWakeLockCallback mCallback;
+ 
+         public WakeLock(IBinder lock, int displayId, int flags, String tag, String packageName,
+-- 
+2.53.0
+

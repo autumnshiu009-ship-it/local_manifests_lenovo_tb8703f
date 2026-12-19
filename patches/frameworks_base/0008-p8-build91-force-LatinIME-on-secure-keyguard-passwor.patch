@@ -1,0 +1,369 @@
+From c44d4ec35c4cc09a46f26e7bf1f8b8de8863924f Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sun, 20 Dec 2026 04:04:07 +0800
+Subject: [PATCH] p8-build91: force LatinIME on secure keyguard password entry
+
+Change-Id: I8da1c97b01674b6a2282df815ca968758020807e
+---
+ .../KeyguardPasswordViewController.java       |  11 +-
+ .../InputMethodBindingController.java         |  43 +++++++-
+ .../InputMethodManagerService.java            | 103 +++++++++++++++++-
+ 3 files changed, 142 insertions(+), 15 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/keyguard/KeyguardPasswordViewController.java b/packages/SystemUI/src/com/android/keyguard/KeyguardPasswordViewController.java
+index 4628ed705d00..c63dfe597819 100644
+--- a/packages/SystemUI/src/com/android/keyguard/KeyguardPasswordViewController.java
++++ b/packages/SystemUI/src/com/android/keyguard/KeyguardPasswordViewController.java
+@@ -206,9 +206,8 @@ public class KeyguardPasswordViewController
+ 
+         mSwitchImeButton.setOnClickListener(v -> {
+             mKeyguardSecurityCallback.userActivity(); // Leave the screen on a bit longer
+-            // Do not show auxiliary subtypes in password lock screen.
+-            mInputMethodManager.showInputMethodPickerFromSystem(false,
+-                    mView.getContext().getDisplayId());
++            // Secure keyguard password input is restricted to the AOSP keyboard by the
++            // framework, so there is no IME to switch to here.
+         });
+ 
+         View cancelBtn = mView.findViewById(R.id.cancel_button);
+@@ -320,10 +319,10 @@ public class KeyguardPasswordViewController
+     }
+ 
+     private void updateSwitchImeButton() {
+-        // If there's more than one IME, enable the IME switcher button
++        // Secure keyguard password input always uses the AOSP keyboard; hide the IME switcher
++        // button so third-party IMEs cannot be selected from the lock screen.
+         final boolean wasVisible = mSwitchImeButton.getVisibility() == View.VISIBLE;
+-        final boolean shouldBeVisible = hasMultipleEnabledIMEsOrSubtypes(
+-                mInputMethodManager, false);
++        final boolean shouldBeVisible = false;
+         if (wasVisible != shouldBeVisible) {
+             mSwitchImeButton.setVisibility(shouldBeVisible ? View.VISIBLE : View.GONE);
+         }
+diff --git a/services/core/java/com/android/server/inputmethod/InputMethodBindingController.java b/services/core/java/com/android/server/inputmethod/InputMethodBindingController.java
+index 477660daa1de..db262b3f9212 100644
+--- a/services/core/java/com/android/server/inputmethod/InputMethodBindingController.java
++++ b/services/core/java/com/android/server/inputmethod/InputMethodBindingController.java
+@@ -85,6 +85,12 @@ final class InputMethodBindingController {
+     @GuardedBy("ImfLock.class") private boolean mHasMainConnection;
+     @GuardedBy("ImfLock.class") @Nullable private String mCurId;
+     @GuardedBy("ImfLock.class") @Nullable private String mSelectedMethodId;
++    /**
++     * Temporary IME override used while a special editor (e.g. secure keyguard password field)
++     * must be served by a specific system IME. When non-null it takes precedence over
++     * {@link #mSelectedMethodId} without being persisted to secure settings.
++     */
++    @GuardedBy("ImfLock.class") @Nullable private String mForcedMethodId;
+     @GuardedBy("ImfLock.class") @Nullable private Intent mCurIntent;
+     @GuardedBy("ImfLock.class") @Nullable private IInputMethodInvoker mCurMethod;
+     @GuardedBy("ImfLock.class") private int mCurMethodUid = Process.INVALID_UID;
+@@ -206,6 +212,16 @@ final class InputMethodBindingController {
+     @GuardedBy("ImfLock.class")
+     @Nullable
+     String getSelectedMethodId() {
++        return mForcedMethodId != null ? mForcedMethodId : mSelectedMethodId;
++    }
++
++    /**
++     * Returns the user-configured selected input method, ignoring any temporary
++     * {@link #setForcedMethodId(String) forced} override.
++     */
++    @GuardedBy("ImfLock.class")
++    @Nullable
++    String getConfiguredSelectedMethodId() {
+         return mSelectedMethodId;
+     }
+ 
+@@ -214,6 +230,21 @@ final class InputMethodBindingController {
+         mSelectedMethodId = selectedMethodId;
+     }
+ 
++    @GuardedBy("ImfLock.class")
++    @Nullable
++    String getForcedMethodId() {
++        return mForcedMethodId;
++    }
++
++    /**
++     * Temporarily overrides the input method used for binding. Pass {@code null} to clear the
++     * override and fall back to the user-configured selected input method.
++     */
++    @GuardedBy("ImfLock.class")
++    void setForcedMethodId(@Nullable String forcedMethodId) {
++        mForcedMethodId = forcedMethodId;
++    }
++
+     /**
+      * Returns {@link InputMethodInfo} that is queried from {@link #getSelectedMethodId()}.
+      *
+@@ -223,7 +254,7 @@ final class InputMethodBindingController {
+     @GuardedBy("ImfLock.class")
+     @Nullable
+     InputMethodInfo getSelectedMethod() {
+-        return InputMethodSettingsRepository.get(mUserId).getMethodMap().get(mSelectedMethodId);
++        return InputMethodSettingsRepository.get(mUserId).getMethodMap().get(getSelectedMethodId());
+     }
+ 
+     /**
+@@ -384,7 +415,7 @@ final class InputMethodBindingController {
+                     if (DEBUG) Slog.v(TAG, "Initiating attach with token: " + mCurToken);
+                     final InputMethodInfo info =
+                             InputMethodSettingsRepository.get(mUserId).getMethodMap().get(
+-                                    mSelectedMethodId);
++                                    getSelectedMethodId());
+                     boolean supportsStylusHwChanged =
+                             mSupportsStylusHw != info.supportsStylusHandwriting();
+                     mSupportsStylusHw = info.supportsStylusHandwriting();
+@@ -523,15 +554,16 @@ final class InputMethodBindingController {
+     @GuardedBy("ImfLock.class")
+     @NonNull
+     InputBindResult bindCurrentMethod() {
+-        if (mSelectedMethodId == null) {
++        final String selectedMethodId = getSelectedMethodId();
++        if (selectedMethodId == null) {
+             Slog.e(TAG, "mSelectedMethodId is null!");
+             return InputBindResult.NO_IME;
+         }
+ 
+         InputMethodInfo info = InputMethodSettingsRepository.get(mUserId).getMethodMap().get(
+-                mSelectedMethodId);
++                selectedMethodId);
+         if (info == null) {
+-            throw new IllegalArgumentException("Unknown id: " + mSelectedMethodId);
++            throw new IllegalArgumentException("Unknown id: " + selectedMethodId);
+         }
+ 
+         mCurIntent = createImeBindingIntent(info.getComponent());
+@@ -738,6 +770,7 @@ final class InputMethodBindingController {
+     @GuardedBy("ImfLock.class")
+     void dump(@NonNull PrintWriter pw, @NonNull String prefix) {
+         pw.println(prefix + "mSelectedMethodId=" + mSelectedMethodId);
++        pw.println(prefix + "mForcedMethodId=" + mForcedMethodId);
+         pw.println(prefix + "mCurrentSubtype=" + mCurrentSubtype);
+         pw.println(prefix + "mCurSeq=" + mCurSeq);
+         pw.println(prefix + "mCurId=" + mCurId);
+diff --git a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
+index a7bd2f654d02..6fb0f553f510 100644
+--- a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
++++ b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
+@@ -111,6 +111,7 @@ import android.os.Trace;
+ import android.os.UserHandle;
+ import android.os.UserManager;
+ import android.provider.Settings;
++import android.text.InputType;
+ import android.text.TextUtils;
+ import android.util.ArrayMap;
+ import android.util.ArraySet;
+@@ -232,6 +233,10 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+     static final String TAG = "InputMethodManagerService";
+     public static final String PROTO_ARG = "--proto";
+ 
++    /** AOSP keyboard IME, forced on secure keyguard password inputs. */
++    private static final String AOSP_IME_PACKAGE = "com.android.inputmethod.latin";
++    private static final String AOSP_IME_ID = AOSP_IME_PACKAGE + "/.LatinIME";
++
+     /**
+      * Timeout in milliseconds in {@link #systemRunning()} to make sure that users are initialized
+      * in {@link Lifecycle#initializeUsersAsync(int[])}.
+@@ -1184,6 +1189,8 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+                     if (!mService.mSystemReady) {
+                         return;
+                     }
++                    // Drop any temporary keyguard IME override and restore the user's IME.
++                    mService.getInputMethodBindingController(userId).setForcedMethodId(null);
+                     // We need to rebuild IMEs.
+                     mService.postInputMethodSettingUpdatedLocked(false /* resetDefaultEnabledIme */,
+                             userId);
+@@ -1385,7 +1392,7 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+     private void resetDefaultImeLocked(Context context, @UserIdInt int userId) {
+         final var bindingController = getInputMethodBindingController(userId);
+         // Do not reset the default (current) IME when it is a 3rd-party IME
+-        String selectedMethodId = bindingController.getSelectedMethodId();
++        String selectedMethodId = bindingController.getConfiguredSelectedMethodId();
+         final InputMethodSettings settings = InputMethodSettingsRepository.get(userId);
+         if (selectedMethodId != null && settings.getMethodMap().get(selectedMethodId) != null
+                 && !settings.getMethodMap().get(selectedMethodId).isSystem()) {
+@@ -1430,6 +1437,7 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+         // Note that in b/197848765 we want to see if we can keep the binding alive for better
+         // profile switching.
+         final var bindingController = getInputMethodBindingController(prevUserId);
++        bindingController.setForcedMethodId(null);
+         bindingController.unbindCurrentMethod();
+ 
+         unbindCurrentClientLocked(UnbindReason.SWITCH_USER, prevUserId);
+@@ -2157,11 +2165,18 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+         bindingController.setDisplayIdToShowIme(
+                 visibilityStateComputer.computeImeDisplayId(winState, csDisplayId));
+ 
++        // Secure keyguard password inputs must always use the AOSP keyboard. Third-party IMEs
++        // may be unusable before the user is unlocked (Direct Boot / FBE).
++        final String forcedMethodId = shouldForceAospImeLocked(editorInfo, userId)
++                ? getAospImeIdLocked(userId) : null;
++        bindingController.setForcedMethodId(forcedMethodId);
++
+         // Potentially override the selected input method if the new display belongs to a virtual
+         // device with a custom IME.
+         String selectedMethodId = bindingController.getSelectedMethodId();
+-        final String deviceMethodId = computeCurrentDeviceMethodIdLocked(
+-                bindingController.getUserId(), selectedMethodId);
++        final String deviceMethodId = forcedMethodId != null ? selectedMethodId
++                : computeCurrentDeviceMethodIdLocked(bindingController.getUserId(),
++                        selectedMethodId);
+         if (deviceMethodId == null) {
+             visibilityStateComputer.getImePolicy().setImeHiddenByDisplayPolicy(true);
+         } else if (!Objects.equals(deviceMethodId, selectedMethodId)) {
+@@ -2359,6 +2374,59 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+         return true;
+     }
+ 
++    private static boolean isPasswordInputType(int inputType) {
++        final int variation =
++                inputType & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION);
++        return variation
++                == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
++                || variation
++                == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
++                || variation
++                == (InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
++    }
++
++    @GuardedBy("ImfLock.class")
++    private boolean shouldForceAospImeLocked(@NonNull EditorInfo editorInfo,
++            @UserIdInt int userId) {
++        return isPasswordInputType(editorInfo.inputType)
++                && mWindowManagerInternal.isKeyguardShowingAndNotOccluded()
++                && mWindowManagerInternal.isKeyguardSecure(userId);
++    }
++
++    /**
++     * Returns the AOSP keyboard IME ID if it is available for the given user. The package is
++     * enabled on demand because unselected system IMEs are normally left in
++     * {@link PackageManager#COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED}, which prevents binding.
++     */
++    @GuardedBy("ImfLock.class")
++    @Nullable
++    private String getAospImeIdLocked(@UserIdInt int userId) {
++        final InputMethodSettings settings = InputMethodSettingsRepository.get(userId);
++        if (settings.getMethodMap().get(AOSP_IME_ID) == null) {
++            return null;
++        }
++        final PackageManager pm = getPackageManagerForUser(mContext, userId);
++        try {
++            final ApplicationInfo ai = pm.getApplicationInfo(AOSP_IME_PACKAGE,
++                    PackageManager.ApplicationInfoFlags.of(
++                            PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
++                                    | PackageManager.MATCH_DISABLED_COMPONENTS));
++            final int enabledSetting = ai.enabledSetting;
++            if (enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
++                    && enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
++                pm.setApplicationEnabledSetting(AOSP_IME_PACKAGE,
++                        PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
++                        PackageManager.DONT_KILL_APP);
++                Slog.i(TAG, "Enabled AOSP IME package " + AOSP_IME_PACKAGE
++                        + " for secure keyguard input");
++            }
++        } catch (PackageManager.NameNotFoundException e) {
++            Slog.w(TAG, "AOSP IME package not found: " + AOSP_IME_PACKAGE, e);
++            return null;
++        }
++        return AOSP_IME_ID;
++    }
++
+     @GuardedBy("ImfLock.class")
+     private void prepareClientSwitchLocked(ClientState cs, @UserIdInt int userId) {
+         // If the client is changing, we need to switch over to the new
+@@ -2539,6 +2607,7 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+     void resetCurrentMethodAndClientLocked(@UnbindReason int unbindClientReason,
+             @UserIdInt int userId) {
+         final var bindingController = getInputMethodBindingController(userId);
++        bindingController.setForcedMethodId(null);
+         bindingController.setSelectedMethodId(null);
+ 
+         // Callback before clean-up binding states.
+@@ -3149,6 +3218,14 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+         }
+ 
+         final var bindingController = getInputMethodBindingController(userId);
++        final String forcedMethodId = bindingController.getForcedMethodId();
++        if (forcedMethodId != null && !forcedMethodId.equals(id)) {
++            // A temporary system IME (AOSP keyboard on secure keyguard) is in effect. Ignore
++            // switching away until the special editor finishes.
++            Slog.i(TAG, "Ignoring IME switch to " + id + " while " + forcedMethodId
++                    + " is forced");
++            return;
++        }
+         // See if we need to notify a subtype change within the same IME.
+         if (id.equals(bindingController.getSelectedMethodId())) {
+             final int subtypeCount = info.getSubtypeCount();
+@@ -4276,6 +4353,9 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+     private boolean switchToPreviousInputMethodLocked(@NonNull UserData userData) {
+         final int userId = userData.mUserId;
+         final var bindingController = userData.mBindingController;
++        if (bindingController.getForcedMethodId() != null) {
++            return false;
++        }
+         final InputMethodSettings settings = InputMethodSettingsRepository.get(userId);
+         final Pair<String, String> lastIme = settings.getLastInputMethodAndSubtype();
+         final InputMethodInfo lastImi;
+@@ -4352,6 +4432,9 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+     private boolean switchToNextInputMethodLocked(boolean onlyCurrentIme,
+             @NonNull UserData userData) {
+         final var bindingController = userData.mBindingController;
++        if (bindingController.getForcedMethodId() != null) {
++            return false;
++        }
+         final var currentImi = bindingController.getSelectedMethod();
+         if (currentImi == null) {
+             return false;
+@@ -4372,6 +4455,9 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+     @GuardedBy("ImfLock.class")
+     private boolean shouldOfferSwitchingToNextInputMethodLocked(@NonNull UserData userData) {
+         final var bindingController = userData.mBindingController;
++        if (bindingController.getForcedMethodId() != null) {
++            return false;
++        }
+         final var currentImi = bindingController.getSelectedMethod();
+         if (currentImi == null) {
+             return false;
+@@ -5025,6 +5111,10 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+         final InputMethodSettings settings = InputMethodSettingsRepository.get(userId);
+         final boolean isScreenLocked = mWindowManagerInternal.isKeyguardLocked()
+                 && mWindowManagerInternal.isKeyguardSecure(userId);
++        if (isScreenLocked) {
++            Slog.i(TAG, "Input method picker is disabled on secure keyguard");
++            return;
++        }
+         final String lastInputMethodId = settings.getSelectedInputMethod();
+         final int lastInputMethodSubtypeIndex =
+                 settings.getSelectedInputMethodSubtypeIndex(lastInputMethodId);
+@@ -5591,7 +5681,8 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+             boolean setSubtypeOnly, @UserIdInt int userId) {
+         final InputMethodSettings settings = InputMethodSettingsRepository.get(userId);
+         final var bindingController = getInputMethodBindingController(userId);
+-        settings.saveCurrentInputMethodAndSubtypeToHistory(bindingController.getSelectedMethodId(),
++        settings.saveCurrentInputMethodAndSubtypeToHistory(
++                bindingController.getConfiguredSelectedMethodId(),
+                 bindingController.getCurrentSubtype());
+ 
+         // Set Subtype here
+@@ -5720,6 +5811,9 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+         final InputMethodSettings settings = InputMethodSettingsRepository.get(userId);
+ 
+         final var bindingController = userData.mBindingController;
++        if (bindingController.getForcedMethodId() != null) {
++            return;
++        }
+         final InputMethodInfo currentImi = settings.getMethodMap().get(
+                 bindingController.getSelectedMethodId());
+         if (currentImi == null) {
+@@ -6811,6 +6905,7 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+                                 SoftInputShowHideReason.HIDE_RESET_SHELL_COMMAND, userId);
+                     }
+                     final var bindingController = userData.mBindingController;
++                    bindingController.setForcedMethodId(null);
+                     bindingController.unbindCurrentMethod();
+ 
+                     // Enable default IMEs, disable others
+-- 
+2.53.0
+

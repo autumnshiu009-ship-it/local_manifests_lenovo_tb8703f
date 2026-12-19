@@ -1,0 +1,1721 @@
+From a1b97da0806b47a2f297668c059e3b8a8d28e89a Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sun, 20 Dec 2026 04:41:53 +0800
+Subject: [PATCH] p8-build92: fix display/dolby control sync, game-only default
+ scale, and QS tile aliases
+
+Change-Id: Iba5c79626e3c519b5f21bc944bfec6d11e8ff0bc
+---
+ AndroidManifest.xml                           |  27 +
+ res/values-zh-rCN/p8_display_strings.xml      |   9 +-
+ res/values-zh-rCN/p8_one_mind_strings.xml     |   3 +
+ res/values-zh-rCN/strings.xml                 |   2 +-
+ res/values/p8_display_strings.xml             |   9 +-
+ res/values/p8_one_mind_strings.xml            |   3 +
+ res/values/strings.xml                        |   2 +-
+ res/xml/p8_one_mind.xml                       |   7 +
+ .../P8AppControlPreferenceController.java     |   6 +-
+ .../settings/p8/P8DisplayControlActivity.java | 676 +++++++++++++++---
+ .../android/settings/p8/P8DolbyActivity.java  | 248 +++++--
+ .../settings/p8/P8OneMindFragment.java        |  30 +
+ .../spa/app/appinfo/P8AppControlPreference.kt |   5 +-
+ 13 files changed, 847 insertions(+), 180 deletions(-)
+
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 20182c79fc1..b0ae7c8f310 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -192,6 +192,33 @@
+             android:label="@string/p8_dolby_app_name"
+             android:theme="@style/Theme.P8Dolby" />
+ 
++        <activity-alias
++            android:name=".p8.P8DolbySettingsAlias"
++            android:exported="true"
++            android:label="@string/p8_dolby_app_name"
++            android:permission="org.p8.dolby.permission.CONTROL"
++            android:targetActivity=".p8.P8DolbyActivity">
++            <intent-filter>
++                <action android:name="com.android.settings.p8.ACTION_DOLBY_SETTINGS" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
++        </activity-alias>
++
++        <activity-alias
++            android:name=".p8.P8PerformanceSettingsAlias"
++            android:exported="true"
++            android:label="@string/p8_performance_profile_title"
++            android:permission="android.permission.DEVICE_POWER"
++            android:targetActivity=".SubSettings">
++            <intent-filter>
++                <action android:name="com.android.settings.p8.ACTION_PERFORMANCE_SETTINGS" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
++            <meta-data
++                android:name="com.android.settings.FRAGMENT_CLASS"
++                android:value="com.android.settings.p8.P8PerformanceFragment" />
++        </activity-alias>
++
+         <!-- Settings -->
+         <activity android:name=".homepage.SettingsHomepageActivity"
+                   android:label="@string/settings_label_launcher"
+diff --git a/res/values-zh-rCN/p8_display_strings.xml b/res/values-zh-rCN/p8_display_strings.xml
+index f167b38564b..b4a0677050b 100644
+--- a/res/values-zh-rCN/p8_display_strings.xml
++++ b/res/values-zh-rCN/p8_display_strings.xml
+@@ -14,11 +14,14 @@
+     <string name="p8_display_refresh_mode_banner_locked_90">动态刷新率已关闭：当前所有应用固定 90 Hz，应用 90 Hz 高刷白名单暂不生效。</string>
+     <string name="p8_display_refresh_mode_banner_high_off">流畅画面已关闭：当前全局固定 60 Hz，应用 90 Hz 高刷白名单暂不生效。</string>
+     <string name="p8_display_render_scale_title">渲染分辨率</string>
+-    <string name="p8_display_render_scale_summary">修改后需停止并重启该应用生效</string>
+-    <string name="p8_display_scale_80_default">80% 默认</string>
++    <string name="p8_display_render_scale_summary" formatted="false">普通应用默认 100% 原生清晰，游戏默认 80%。修改后将自动重启正在运行的应用以生效。</string>
++    <string name="p8_display_scale_80_default">80% 均衡</string>
+     <string name="p8_display_scale_70_fast">70% 极速</string>
+     <string name="p8_display_scale_100_native">100% 原生</string>
+-    <string name="p8_display_scale_restart_hint">停止并重启该应用后生效</string>
++    <string name="p8_display_scale_default_suffix">%1$s（默认）</string>
++    <string name="p8_display_scale_restart_hint">修改后将自动重启正在运行的应用以生效</string>
++    <string name="p8_display_scale_applied_restarted">已应用并重启 %1$s 使分辨率生效</string>
++    <string name="p8_display_scale_saved_next_launch">已设置 %1$s 分辨率，下次启动生效</string>
+     <string name="p8_display_core_app_no_settings">该应用不受显示策略管理</string>
+     <string name="p8_display_action_stop">停止</string>
+     <string name="p8_display_stop_done">已停止 %1$s</string>
+diff --git a/res/values-zh-rCN/p8_one_mind_strings.xml b/res/values-zh-rCN/p8_one_mind_strings.xml
+index 405f5d311fa..a5b53673b42 100644
+--- a/res/values-zh-rCN/p8_one_mind_strings.xml
++++ b/res/values-zh-rCN/p8_one_mind_strings.xml
+@@ -51,6 +51,9 @@
+     <string name="p8_onemind_whitelist_count_one">已豁免 %1$d 个应用</string>
+     <string name="p8_onemind_whitelist_count_other">已豁免 %1$d 个应用</string>
+ 
++    <string name="p8_onemind_open_app_control_title">后台与自启动管理</string>
++    <string name="p8_onemind_open_app_control_summary">管理第三方应用的自启动、关联启动及后台运行权限</string>
++
+     <string name="p8_onemind_stats_title">实时运行统计</string>
+     <string name="p8_onemind_stats_loading">正在读取运行统计…</string>
+     <string name="p8_onemind_stats_format">当前冻结：%1$s · 快速冻结：%2$s · 内存压缩：%3$s\n热应用：%4$s · 进程收割：%5$s\nUIFirst：%6$s · 抢占：%7$s · 抑制：%8$s · Binder 继承：%9$s\n任务拦截：%10$s · 唤醒对齐：%11$s · 锁托管：%12$s\n点击立即刷新</string>
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index f3dbc3faf14..8b643bbc98b 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -5555,7 +5555,7 @@
+     <string name="p8_app_control_app_info_title">后台与自启动</string>
+     <string name="p8_app_control_app_info_summary">管理该应用的自启动、关联启动与后台运行</string>
+     <string name="p8_display_control_title">应用刷新率与分辨率</string>
+-    <string name="p8_display_control_summary" formatted="false">为应用单独设置 90 Hz 高刷与 80% / 70% / 100% 渲染分辨率</string>
++    <string name="p8_display_control_summary" formatted="false">为应用单独设置 90 Hz 高刷与 100% / 80% / 70% 渲染分辨率（游戏默认 80%）</string>
+     <string name="keywords_p8_display_control">90Hz, 高刷, 刷新率, 分辨率, 渲染, 显示性能</string>
+     <string name="p8_performance_profile_title">性能配置文件</string>
+     <string name="p8_performance_profile_summary">省电 / 均衡 / 高性能；默认均衡，高性能在息屏后自动回落</string>
+diff --git a/res/values/p8_display_strings.xml b/res/values/p8_display_strings.xml
+index d50e90cbce6..b3a3d443812 100644
+--- a/res/values/p8_display_strings.xml
++++ b/res/values/p8_display_strings.xml
+@@ -14,11 +14,14 @@
+     <string name="p8_display_refresh_mode_banner_locked_90">Dynamic refresh rate is off: the display is locked at 90 Hz for all apps, so the per-app 90 Hz allowlist is inactive.</string>
+     <string name="p8_display_refresh_mode_banner_high_off">Smooth display is off: the display is fixed at 60 Hz, so the per-app 90 Hz allowlist is inactive.</string>
+     <string name="p8_display_render_scale_title">Render resolution</string>
+-    <string name="p8_display_render_scale_summary">Changes take effect after stopping and restarting the app</string>
+-    <string name="p8_display_scale_80_default">80% Default</string>
++    <string name="p8_display_render_scale_summary" formatted="false">Apps default to 100% native; games default to 80%. Running apps restart automatically when changed.</string>
++    <string name="p8_display_scale_80_default">80% Balanced</string>
+     <string name="p8_display_scale_70_fast">70% Fast</string>
+     <string name="p8_display_scale_100_native">100% Native</string>
+-    <string name="p8_display_scale_restart_hint">Stop and restart the app to take effect</string>
++    <string name="p8_display_scale_default_suffix">%1$s (Default)</string>
++    <string name="p8_display_scale_restart_hint">Running apps restart automatically to apply the new resolution</string>
++    <string name="p8_display_scale_applied_restarted">Applied and restarted %1$s for new resolution</string>
++    <string name="p8_display_scale_saved_next_launch">Saved resolution for %1$s (applies on next launch)</string>
+     <string name="p8_display_core_app_no_settings">This app is not managed by display policy</string>
+     <string name="p8_display_action_stop">Stop</string>
+     <string name="p8_display_stop_done">Stopped %1$s</string>
+diff --git a/res/values/p8_one_mind_strings.xml b/res/values/p8_one_mind_strings.xml
+index fa4a0a0c544..b188aa09058 100644
+--- a/res/values/p8_one_mind_strings.xml
++++ b/res/values/p8_one_mind_strings.xml
+@@ -51,6 +51,9 @@
+     <string name="p8_onemind_whitelist_count_one">%1$d app exempted</string>
+     <string name="p8_onemind_whitelist_count_other">%1$d apps exempted</string>
+ 
++    <string name="p8_onemind_open_app_control_title">Background &amp; autostart control</string>
++    <string name="p8_onemind_open_app_control_summary">Manage per-app autostart, chain start, and background running permissions</string>
++
+     <string name="p8_onemind_stats_title">Live telemetry</string>
+     <string name="p8_onemind_stats_loading">Reading runtime statistics…</string>
+     <string name="p8_onemind_stats_format">Frozen now: %1$s · Fast freezes: %2$s · Compacts: %3$s\nHot apps: %4$s · Reaped: %5$s\nUIFirst: %6$s · Preempts: %7$s · Suppressed: %8$s · Binder: %9$s\nJobs cut: %10$s · Alarms aligned: %11$s · WakeLocks hosted: %12$s\nTap to refresh</string>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index ba04527b0f8..426ad7d1967 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -13939,7 +13939,7 @@
+     <string name="p8_app_control_app_info_title">Background &amp; Startup</string>
+     <string name="p8_app_control_app_info_summary">Manage this app\'s autostart, chain-start and background running</string>
+     <string name="p8_display_control_title">Per-app refresh rate &amp; resolution</string>
+-    <string name="p8_display_control_summary" formatted="false">Set 90 Hz refresh rate and 80% / 70% / 100% render resolution per app</string>
++    <string name="p8_display_control_summary" formatted="false">Set 90 Hz refresh rate and 100% / 80% / 70% render resolution per app (games default to 80%)</string>
+     <string name="keywords_p8_display_control">90Hz, refresh rate, resolution, rendering, display performance</string>
+     <string name="p8_performance_profile_title">Performance profile</string>
+     <string name="p8_performance_profile_summary">Power save / Balanced / High performance; balanced by default, high performance pauses when the screen turns off</string>
+diff --git a/res/xml/p8_one_mind.xml b/res/xml/p8_one_mind.xml
+index ebe98dc4bef..c84eeb8d25f 100644
+--- a/res/xml/p8_one_mind.xml
++++ b/res/xml/p8_one_mind.xml
+@@ -111,6 +111,13 @@
+             android:persistent="false"
+             settings:searchable="false" />
+ 
++        <Preference
++            android:key="p8_onemind_open_app_control"
++            android:title="@string/p8_onemind_open_app_control_title"
++            android:summary="@string/p8_onemind_open_app_control_summary"
++            android:persistent="false"
++            settings:searchable="false" />
++
+         <Preference
+             android:key="p8_onemind_live_stats"
+             android:title="@string/p8_onemind_stats_title"
+diff --git a/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java b/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java
+index 9be8b18430e..a4978d4e752 100644
+--- a/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java
++++ b/src/com/android/settings/applications/appinfo/P8AppControlPreferenceController.java
+@@ -22,6 +22,7 @@ import android.content.Context;
+ import android.content.Intent;
+ import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageInfo;
++import android.os.Process;
+ import android.text.TextUtils;
+ import android.util.Log;
+ 
+@@ -83,8 +84,9 @@ public class P8AppControlPreferenceController extends AppInfoPreferenceControlle
+     }
+ 
+     private static boolean isThirdParty(ApplicationInfo info) {
+-        return (info.flags & (ApplicationInfo.FLAG_SYSTEM
+-                | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
++        return info.uid >= Process.FIRST_APPLICATION_UID
++                && (info.flags & (ApplicationInfo.FLAG_SYSTEM
++                        | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
+     }
+ 
+     private ApplicationInfo getApplicationInfo() {
+diff --git a/src/com/android/settings/p8/P8DisplayControlActivity.java b/src/com/android/settings/p8/P8DisplayControlActivity.java
+index 1fa2160aada..9db739fd8ea 100644
+--- a/src/com/android/settings/p8/P8DisplayControlActivity.java
++++ b/src/com/android/settings/p8/P8DisplayControlActivity.java
+@@ -1,6 +1,7 @@
+ package com.android.settings.p8;
+ 
+ import android.app.ActivityManager;
++import android.content.ComponentName;
+ import android.content.ContentResolver;
+ import android.content.Intent;
+ import android.content.pm.ApplicationInfo;
+@@ -21,6 +22,7 @@ import android.text.Editable;
+ import android.text.TextUtils;
+ import android.text.TextWatcher;
+ import android.util.Log;
++import android.util.LruCache;
+ import android.view.LayoutInflater;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -63,6 +65,7 @@ import java.util.Map;
+ import java.util.Set;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
++import java.util.concurrent.RejectedExecutionException;
+ 
+ /**
+  * Framework-only management UI for Lenovo P8 display performance controls: the 90 Hz refresh
+@@ -77,9 +80,10 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+     private static final String KEY_HIGH_REFRESH_ALLOWLIST = "p8_high_refresh_allowlist";
+     private static final String KEY_RENDER_SCALE_OVERRIDES = "p8_render_scale_overrides";
+ 
+-    private static final int SCALE_DEFAULT = 80;
+-    private static final int SCALE_FAST = 70;
+-    private static final int SCALE_NATIVE = 100;
++    private static final int SCALE_100 = 100;
++    private static final int SCALE_80 = 80;
++    private static final int SCALE_70 = 70;
++    private static final int ICON_CACHE_SIZE = 64;
+ 
+     private static final float LOW_REFRESH_RATE = 60f;
+     private static final float REFRESH_RATE_TOLERANCE = 0.5f;
+@@ -105,9 +109,13 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+     };
+ 
+     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
++    private final ExecutorService mIconExecutor = Executors.newFixedThreadPool(2);
++    private final LruCache<String, Drawable> mIconCache = new LruCache<>(ICON_CACHE_SIZE);
++    private final Object mSettingsWriteLock = new Object();
+     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+     private final Set<String> mHighRefreshAllowlist = new HashSet<>();
+     private final LinkedHashMap<String, Integer> mRenderScaleOverrides = new LinkedHashMap<>();
++    private final Runnable mSyncSettingsRunnable = this::syncDisplayPolicySettings;
+ 
+     private PackageManager mPackageManager;
+     private ActivityManager mActivityManager;
+@@ -121,12 +129,21 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+     private TextView mRefreshModeBanner;
+     private AppAdapter mAdapter;
+     private ContentObserver mRefreshSettingsObserver;
++    private ContentObserver mDisplayPolicyObserver;
++    private TextWatcher mSearchWatcher;
+     private int mRefreshMode = REFRESH_MODE_DYNAMIC;
+ 
+     private List<AppItem> mAllApps = new ArrayList<>();
+     private String mSinglePackage;
++    private String mQueuedSinglePackage;
+     private boolean mShowSystemAppsChecked;
+     private boolean mLoaded;
++    private boolean mSkipNextResumeReload;
++    private boolean mLoadInFlight;
++    private boolean mReloadQueued;
++    private boolean mSyncNeededAfterWrite;
++    private int mLoadGeneration;
++    private int mPendingWrites;
+ 
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+@@ -169,22 +186,52 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+         if (isSingleMode()) {
+             mHeaderContainer.setVisibility(View.GONE);
+         } else {
+-            mSearchInput.addTextChangedListener(new TextWatcher() {
+-                @Override
+-                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+-                }
++            ensureSearchWatcher();
++        }
+ 
+-                @Override
+-                public void onTextChanged(CharSequence s, int start, int before, int count) {
+-                    applyFilter();
+-                }
++        mSkipNextResumeReload = true;
++        showLoadingState();
++        loadAppsAndState();
++    }
+ 
+-                @Override
+-                public void afterTextChanged(Editable s) {
+-                }
+-            });
++    private void ensureSearchWatcher() {
++        if (mSearchWatcher != null || mSearchInput == null) {
++            return;
+         }
++        mSearchWatcher = new TextWatcher() {
++            @Override
++            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
++            }
++
++            @Override
++            public void onTextChanged(CharSequence s, int start, int before, int count) {
++                applyFilter();
++            }
++
++            @Override
++            public void afterTextChanged(Editable s) {
++            }
++        };
++        mSearchInput.addTextChangedListener(mSearchWatcher);
++    }
+ 
++    @Override
++    protected void onNewIntent(Intent intent) {
++        super.onNewIntent(intent);
++        setIntent(intent);
++        final String newSinglePackage = intent != null
++                ? intent.getStringExtra(EXTRA_PACKAGE_NAME) : null;
++        if (TextUtils.equals(newSinglePackage, mSinglePackage)) {
++            return;
++        }
++        mSinglePackage = newSinglePackage;
++        if (isSingleMode()) {
++            mHeaderContainer.setVisibility(View.GONE);
++        } else {
++            mHeaderContainer.setVisibility(View.VISIBLE);
++            ensureSearchWatcher();
++        }
++        mLoaded = false;
+         showLoadingState();
+         loadAppsAndState();
+     }
+@@ -193,6 +240,7 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+     protected void onStart() {
+         super.onStart();
+         updateRefreshModeUi();
++        final ContentResolver resolver = getContentResolver();
+         if (mRefreshSettingsObserver == null) {
+             mRefreshSettingsObserver = new ContentObserver(mMainHandler) {
+                 @Override
+@@ -205,7 +253,6 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+                     updateRefreshModeUi();
+                 }
+             };
+-            final ContentResolver resolver = getContentResolver();
+             resolver.registerContentObserver(
+                     Settings.System.getUriFor(Settings.System.PEAK_REFRESH_RATE),
+                     false, mRefreshSettingsObserver);
+@@ -213,23 +260,126 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+                     Settings.System.getUriFor(Settings.System.MIN_REFRESH_RATE),
+                     false, mRefreshSettingsObserver);
+         }
++        if (mDisplayPolicyObserver == null) {
++            mDisplayPolicyObserver = new ContentObserver(mMainHandler) {
++                @Override
++                public void onChange(boolean selfChange) {
++                    scheduleSettingsSync();
++                }
++
++                @Override
++                public void onChange(boolean selfChange, Uri uri) {
++                    scheduleSettingsSync();
++                }
++            };
++            resolver.registerContentObserver(
++                    Settings.Secure.getUriFor(KEY_HIGH_REFRESH_ALLOWLIST),
++                    false, mDisplayPolicyObserver);
++            resolver.registerContentObserver(
++                    Settings.Secure.getUriFor(KEY_RENDER_SCALE_OVERRIDES),
++                    false, mDisplayPolicyObserver);
++        }
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        if (mSkipNextResumeReload) {
++            mSkipNextResumeReload = false;
++            return;
++        }
++        loadAppsAndState();
+     }
+ 
+     @Override
+     protected void onStop() {
+         super.onStop();
++        mMainHandler.removeCallbacks(mSyncSettingsRunnable);
++        final ContentResolver resolver = getContentResolver();
+         if (mRefreshSettingsObserver != null) {
+-            getContentResolver().unregisterContentObserver(mRefreshSettingsObserver);
++            resolver.unregisterContentObserver(mRefreshSettingsObserver);
+             mRefreshSettingsObserver = null;
+         }
++        if (mDisplayPolicyObserver != null) {
++            resolver.unregisterContentObserver(mDisplayPolicyObserver);
++            mDisplayPolicyObserver = null;
++        }
+     }
+ 
+     @Override
+     protected void onDestroy() {
++        mMainHandler.removeCallbacksAndMessages(null);
+         mExecutor.shutdownNow();
++        mIconExecutor.shutdownNow();
++        mIconCache.evictAll();
+         super.onDestroy();
+     }
+ 
++    private void runOnExecutor(Runnable task) {
++        if (isFinishing() || isDestroyed() || mExecutor.isShutdown()) {
++            return;
++        }
++        try {
++            mExecutor.execute(task);
++        } catch (RejectedExecutionException e) {
++            Log.w(TAG, "Executor rejected task", e);
++        }
++    }
++
++    private void scheduleSettingsSync() {
++        if (!mLoaded) {
++            return;
++        }
++        mMainHandler.removeCallbacks(mSyncSettingsRunnable);
++        mMainHandler.post(mSyncSettingsRunnable);
++    }
++
++    private void syncDisplayPolicySettings() {
++        if (!mLoaded) {
++            return;
++        }
++        if (mPendingWrites > 0) {
++            mSyncNeededAfterWrite = true;
++            return;
++        }
++        runOnExecutor(() -> {
++            final Set<String> highRefresh = readAllowlist(KEY_HIGH_REFRESH_ALLOWLIST);
++            final LinkedHashMap<String, Integer> scaleOverrides = readRenderScaleOverrides();
++            mMainHandler.post(() -> {
++                if (isFinishing() || isDestroyed()) {
++                    return;
++                }
++                if (mPendingWrites > 0) {
++                    mSyncNeededAfterWrite = true;
++                    return;
++                }
++                final boolean allowlistChanged = !mHighRefreshAllowlist.equals(highRefresh);
++                final boolean scalesChanged = !mRenderScaleOverrides.equals(scaleOverrides);
++                if (!allowlistChanged && !scalesChanged) {
++                    return;
++                }
++                mHighRefreshAllowlist.clear();
++                mHighRefreshAllowlist.addAll(highRefresh);
++                mRenderScaleOverrides.clear();
++                mRenderScaleOverrides.putAll(scaleOverrides);
++                boolean itemChanged = false;
++                for (AppItem item : mAllApps) {
++                    final boolean newHighRefresh =
++                            item.managed && highRefresh.contains(item.packageName);
++                    final int newScale = computeEffectiveScale(item, scaleOverrides);
++                    if (item.highRefresh != newHighRefresh || item.renderScale != newScale) {
++                        item.highRefresh = newHighRefresh;
++                        item.renderScale = newScale;
++                        itemChanged = true;
++                    }
++                }
++                if (itemChanged && mAdapter != null) {
++                    mAdapter.notifyDataSetChanged();
++                }
++            });
++        });
++    }
++
+     private int readGlobalRefreshMode() {
+         final ContentResolver resolver = getContentResolver();
+         final float peak = Settings.System.getFloatForUser(resolver,
+@@ -312,17 +462,25 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+     }
+ 
+     private void loadAppsAndState() {
+-        mExecutor.execute(() -> {
++        final String targetSinglePackage = mSinglePackage;
++        if (mLoadInFlight) {
++            mReloadQueued = true;
++            mQueuedSinglePackage = targetSinglePackage;
++            return;
++        }
++        mLoadInFlight = true;
++        final int generation = ++mLoadGeneration;
++        runOnExecutor(() -> {
+             try {
+                 final Set<String> highRefresh = readAllowlist(KEY_HIGH_REFRESH_ALLOWLIST);
+                 final LinkedHashMap<String, Integer> scaleOverrides = readRenderScaleOverrides();
+                 final HardExemptContext hardExemptContext = resolveHardExemptContext();
+                 final List<ApplicationInfo> installed = mPackageManager.getInstalledApplications(0);
+-                final boolean singleMode = isSingleMode();
++                final boolean singleMode = !TextUtils.isEmpty(targetSinglePackage);
+                 final List<AppItem> items = new ArrayList<>();
+                 for (ApplicationInfo info : installed) {
+                     final String pkg = info.packageName;
+-                    if (singleMode && !mSinglePackage.equals(pkg)) {
++                    if (singleMode && !targetSinglePackage.equals(pkg)) {
+                         continue;
+                     }
+                     final boolean thirdParty = isThirdPartyApp(info);
+@@ -340,44 +498,83 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+                     item.isThirdParty = thirdParty;
+                     item.hardExempt = hardExempt;
+                     item.managed = managed;
++                    item.isGame = isGameApp(info);
++                    item.defaultScale = managed ? getDefaultRenderScale(info) : SCALE_100;
+                     final CharSequence label = info.loadLabel(mPackageManager);
+                     item.label = label != null ? label.toString() : pkg;
+                     item.highRefresh = managed && highRefresh.contains(pkg);
+-                    if (managed) {
+-                        final Integer override = scaleOverrides.get(pkg);
+-                        item.renderScale = override != null ? override : SCALE_DEFAULT;
+-                    } else {
+-                        // Hard-exempt or unmanaged system apps always stay at native resolution.
+-                        item.renderScale = SCALE_NATIVE;
+-                    }
++                    item.renderScale = computeEffectiveScale(item, scaleOverrides);
+                     items.add(item);
+                 }
+                 final Collator collator = Collator.getInstance();
+-                Collections.sort(items, (a, b) -> collator.compare(a.label, b.label));
++                Collections.sort(items, (a, b) -> {
++                    final int cmp = collator.compare(a.label, b.label);
++                    if (cmp != 0) {
++                        return cmp;
++                    }
++                    return a.packageName.compareTo(b.packageName);
++                });
+ 
+                 mMainHandler.post(() -> {
++                    mLoadInFlight = false;
+                     if (isFinishing() || isDestroyed()) {
+                         return;
+                     }
+-                    mHighRefreshAllowlist.clear();
+-                    mHighRefreshAllowlist.addAll(highRefresh);
+-                    mRenderScaleOverrides.clear();
+-                    mRenderScaleOverrides.putAll(scaleOverrides);
+-                    mAllApps = items;
+-                    mLoaded = true;
+-                    applyFilter();
++                    if (!TextUtils.equals(targetSinglePackage, mSinglePackage)) {
++                        mReloadQueued = false;
++                        mQueuedSinglePackage = null;
++                        loadAppsAndState();
++                        return;
++                    }
++                    if (generation == mLoadGeneration) {
++                        if (mPendingWrites > 0) {
++                            // Preserve optimistic state for in-flight writes and re-sync afterward.
++                            for (AppItem item : items) {
++                                item.highRefresh = item.managed
++                                        && mHighRefreshAllowlist.contains(item.packageName);
++                                item.renderScale = computeEffectiveScale(
++                                        item, mRenderScaleOverrides);
++                            }
++                            mSyncNeededAfterWrite = true;
++                        } else {
++                            mHighRefreshAllowlist.clear();
++                            mHighRefreshAllowlist.addAll(highRefresh);
++                            mRenderScaleOverrides.clear();
++                            mRenderScaleOverrides.putAll(scaleOverrides);
++                        }
++                        mAllApps = items;
++                        mLoaded = true;
++                        applyFilter();
++                    }
++                    if (mReloadQueued) {
++                        mReloadQueued = false;
++                        mQueuedSinglePackage = null;
++                        loadAppsAndState();
++                    }
+                 });
+             } catch (RuntimeException e) {
+                 Log.e(TAG, "Failed to load apps", e);
+                 mMainHandler.post(() -> {
++                    mLoadInFlight = false;
+                     if (isFinishing() || isDestroyed()) {
+                         return;
+                     }
++                    if (!TextUtils.equals(targetSinglePackage, mSinglePackage)) {
++                        mReloadQueued = false;
++                        mQueuedSinglePackage = null;
++                        loadAppsAndState();
++                        return;
++                    }
+                     mAllApps = new ArrayList<>();
+                     mLoaded = true;
+                     showEmptyState(isSingleMode()
+                             ? R.string.p8_display_single_app_missing
+                             : R.string.p8_display_empty_list);
++                    if (mReloadQueued) {
++                        mReloadQueued = false;
++                        mQueuedSinglePackage = null;
++                        loadAppsAndState();
++                    }
+                 });
+             }
+         });
+@@ -386,14 +583,36 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+     private HardExemptContext resolveHardExemptContext() {
+         final HardExemptContext context = new HardExemptContext();
+         context.homePackage = resolveDefaultHomePackage();
++        context.recentsPackage = resolveRecentsPackage();
+         context.imePackage = resolveDefaultImePackage();
+         context.webViewPackages.addAll(resolveWebViewPackages());
+         Log.d(TAG, "Hard-exempt context: home=" + context.homePackage
++                + " recents=" + context.recentsPackage
+                 + " ime=" + context.imePackage
+                 + " webview=" + context.webViewPackages);
+         return context;
+     }
+ 
++    private String resolveRecentsPackage() {
++        try {
++            final String raw = getString(com.android.internal.R.string.config_recentsComponentName);
++            if (!TextUtils.isEmpty(raw)) {
++                final ComponentName component = ComponentName.unflattenFromString(raw);
++                if (component != null && !TextUtils.isEmpty(component.getPackageName())) {
++                    return component.getPackageName();
++                }
++                final int slash = raw.indexOf('/');
++                final String pkg = (slash > 0 ? raw.substring(0, slash) : raw).trim();
++                if (!pkg.isEmpty()) {
++                    return pkg;
++                }
++            }
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to resolve recents component", e);
++        }
++        return null;
++    }
++
+     private String resolveDefaultHomePackage() {
+         try {
+             final Intent intent = new Intent(Intent.ACTION_MAIN);
+@@ -485,6 +704,9 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+ 
+     private static boolean isHardExempt(String packageName, int uid,
+             HardExemptContext context) {
++        if (packageName == null) {
++            return true;
++        }
+         if (uid < Process.FIRST_APPLICATION_UID) {
+             return true;
+         }
+@@ -497,12 +719,38 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+         if (context.homePackage != null && context.homePackage.equals(packageName)) {
+             return true;
+         }
++        if (context.recentsPackage != null && context.recentsPackage.equals(packageName)) {
++            return true;
++        }
+         if (context.imePackage != null && context.imePackage.equals(packageName)) {
+             return true;
+         }
+         return context.webViewPackages.contains(packageName);
+     }
+ 
++    @SuppressWarnings("deprecation")
++    private static boolean isGameApp(ApplicationInfo info) {
++        return info != null && (info.category == ApplicationInfo.CATEGORY_GAME
++                || (info.flags & ApplicationInfo.FLAG_IS_GAME) != 0);
++    }
++
++    private static int getDefaultRenderScale(ApplicationInfo info) {
++        return isGameApp(info) ? SCALE_80 : SCALE_100;
++    }
++
++    private static boolean isValidScale(Integer level) {
++        return level != null && (level == SCALE_70 || level == SCALE_80 || level == SCALE_100);
++    }
++
++    private static int computeEffectiveScale(AppItem item, Map<String, Integer> overrides) {
++        if (!item.managed) {
++            // Hard-exempt or unmanaged system apps always stay at native resolution.
++            return SCALE_100;
++        }
++        final Integer override = overrides.get(item.packageName);
++        return isValidScale(override) ? override : item.defaultScale;
++    }
++
+     private static boolean isThirdPartyApp(ApplicationInfo info) {
+         if (info.uid < Process.FIRST_APPLICATION_UID) {
+             return false;
+@@ -562,10 +810,8 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+             } catch (NumberFormatException e) {
+                 continue;
+             }
+-            if (level == SCALE_FAST || level == SCALE_NATIVE) {
++            if (level == SCALE_70 || level == SCALE_80 || level == SCALE_100) {
+                 result.put(pkg, level);
+-            } else if (level == SCALE_DEFAULT) {
+-                result.remove(pkg);
+             }
+         }
+         return result;
+@@ -578,10 +824,7 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+         final List<String> entries = new ArrayList<>();
+         for (Map.Entry<String, Integer> entry : overrides.entrySet()) {
+             final Integer level = entry.getValue();
+-            if (level == null) {
+-                continue;
+-            }
+-            if (level == SCALE_FAST || level == SCALE_NATIVE) {
++            if (isValidScale(level)) {
+                 entries.add(entry.getKey() + "=" + level);
+             }
+         }
+@@ -597,61 +840,190 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+         return TextUtils.join(",", sorted);
+     }
+ 
+-    private boolean updateAllowlist(Set<String> allowlist, String key,
+-            String packageName, boolean allow) {
+-        final boolean wasPresent = allowlist.contains(packageName);
++    private void finishPendingWrite() {
++        mPendingWrites = Math.max(0, mPendingWrites - 1);
++        if (mPendingWrites == 0 && mSyncNeededAfterWrite) {
++            mSyncNeededAfterWrite = false;
++            scheduleSettingsSync();
++        }
++    }
++
++    private void updateAllowlistAsync(AppItem item, boolean allow, boolean previous) {
++        final String pkg = item.packageName;
++        item.highRefresh = allow;
+         if (allow) {
+-            allowlist.add(packageName);
++            mHighRefreshAllowlist.add(pkg);
+         } else {
+-            allowlist.remove(packageName);
++            mHighRefreshAllowlist.remove(pkg);
+         }
+-        final String value = joinAllowlist(allowlist);
+-        try {
+-            final boolean ok = Settings.Secure.putStringForUser(
+-                    getContentResolver(), key, value, UserHandle.USER_SYSTEM);
+-            if (!ok) {
+-                throw new IllegalStateException("Settings.Secure.putStringForUser returned false");
+-            }
+-            return true;
+-        } catch (RuntimeException e) {
+-            if (wasPresent) {
+-                allowlist.add(packageName);
+-            } else {
+-                allowlist.remove(packageName);
++        mPendingWrites++;
++        runOnExecutor(() -> {
++            boolean ok = false;
++            Set<String> latest = null;
++            synchronized (mSettingsWriteLock) {
++                try {
++                    latest = readAllowlist(KEY_HIGH_REFRESH_ALLOWLIST);
++                    if (allow) {
++                        latest.add(pkg);
++                    } else {
++                        latest.remove(pkg);
++                    }
++                    final String value = joinAllowlist(latest);
++                    ok = Settings.Secure.putStringForUser(
++                            getContentResolver(), KEY_HIGH_REFRESH_ALLOWLIST, value,
++                            UserHandle.USER_SYSTEM);
++                    if (!ok) {
++                        throw new IllegalStateException(
++                                "Settings.Secure.putStringForUser returned false");
++                    }
++                } catch (RuntimeException e) {
++                    Log.w(TAG, "Failed to update " + KEY_HIGH_REFRESH_ALLOWLIST
++                            + " for " + pkg, e);
++                    ok = false;
++                }
+             }
+-            Log.w(TAG, "Failed to update " + key + " for " + packageName, e);
+-            Toast.makeText(this, R.string.p8_display_update_failed, Toast.LENGTH_SHORT).show();
+-            return false;
+-        }
++            final boolean success = ok;
++            final Set<String> persisted = latest;
++            mMainHandler.post(() -> {
++                if (isFinishing() || isDestroyed()) {
++                    return;
++                }
++                if (success) {
++                    if (mPendingWrites == 1 && persisted != null) {
++                        mHighRefreshAllowlist.clear();
++                        mHighRefreshAllowlist.addAll(persisted);
++                    }
++                } else {
++                    item.highRefresh = previous;
++                    if (previous) {
++                        mHighRefreshAllowlist.add(pkg);
++                    } else {
++                        mHighRefreshAllowlist.remove(pkg);
++                    }
++                    Toast.makeText(P8DisplayControlActivity.this,
++                            R.string.p8_display_update_failed, Toast.LENGTH_SHORT).show();
++                    notifyPackageChanged(pkg);
++                }
++                finishPendingWrite();
++            });
++        });
+     }
+ 
+-    private boolean updateRenderScaleOverride(String packageName, int level) {
+-        if (level != SCALE_DEFAULT && level != SCALE_FAST && level != SCALE_NATIVE) {
+-            return false;
++    private void updateRenderScaleOverrideAsync(AppItem item, int level, int previousScale) {
++        if (!isValidScale(level)) {
++            return;
+         }
+-        final LinkedHashMap<String, Integer> snapshot = new LinkedHashMap<>(mRenderScaleOverrides);
+-        if (level == SCALE_DEFAULT) {
+-            mRenderScaleOverrides.remove(packageName);
++        final String pkg = item.packageName;
++        final String label = item.label;
++        final int defaultScale = item.defaultScale;
++        final boolean hardExempt = item.hardExempt;
++        item.renderScale = level;
++        if (level == defaultScale) {
++            mRenderScaleOverrides.remove(pkg);
+         } else {
+-            mRenderScaleOverrides.put(packageName, level);
++            mRenderScaleOverrides.put(pkg, level);
++        }
++        mPendingWrites++;
++        runOnExecutor(() -> {
++            boolean ok = false;
++            boolean restarted = false;
++            LinkedHashMap<String, Integer> latest = null;
++            synchronized (mSettingsWriteLock) {
++                try {
++                    latest = readRenderScaleOverrides();
++                    if (level == defaultScale) {
++                        latest.remove(pkg);
++                    } else {
++                        latest.put(pkg, level);
++                    }
++                    final String value = joinRenderScaleOverrides(latest);
++                    ok = Settings.Secure.putStringForUser(
++                            getContentResolver(), KEY_RENDER_SCALE_OVERRIDES, value,
++                            UserHandle.USER_SYSTEM);
++                    if (!ok) {
++                        throw new IllegalStateException(
++                                "Settings.Secure.putStringForUser returned false");
++                    }
++                } catch (RuntimeException e) {
++                    Log.w(TAG, "Failed to update " + KEY_RENDER_SCALE_OVERRIDES
++                            + " for " + pkg, e);
++                    ok = false;
++                }
++            }
++            if (ok && !hardExempt && !getPackageName().equals(pkg) && isPackageRunning(pkg)) {
++                try {
++                    if (mActivityManager != null) {
++                        mActivityManager.forceStopPackage(pkg);
++                        restarted = true;
++                    }
++                } catch (RuntimeException e) {
++                    Log.w(TAG, "Failed to force stop " + pkg + " after scale change", e);
++                }
++            }
++            final boolean success = ok;
++            final boolean didRestart = restarted;
++            final LinkedHashMap<String, Integer> persisted = latest;
++            mMainHandler.post(() -> {
++                if (isFinishing() || isDestroyed()) {
++                    return;
++                }
++                if (success) {
++                    if (mPendingWrites == 1 && persisted != null) {
++                        mRenderScaleOverrides.clear();
++                        mRenderScaleOverrides.putAll(persisted);
++                    }
++                    final int toastRes = didRestart
++                            ? R.string.p8_display_scale_applied_restarted
++                            : R.string.p8_display_scale_saved_next_launch;
++                    Toast.makeText(P8DisplayControlActivity.this,
++                            getString(toastRes, label), Toast.LENGTH_SHORT).show();
++                } else {
++                    item.renderScale = previousScale;
++                    if (previousScale == defaultScale) {
++                        mRenderScaleOverrides.remove(pkg);
++                    } else {
++                        mRenderScaleOverrides.put(pkg, previousScale);
++                    }
++                    Toast.makeText(P8DisplayControlActivity.this,
++                            R.string.p8_display_update_failed, Toast.LENGTH_SHORT).show();
++                    notifyPackageChanged(pkg);
++                }
++                finishPendingWrite();
++            });
++        });
++    }
++
++    private boolean isPackageRunning(String packageName) {
++        if (mActivityManager == null || TextUtils.isEmpty(packageName)) {
++            return false;
+         }
+-        final String value = joinRenderScaleOverrides(mRenderScaleOverrides);
+         try {
+-            final boolean ok = Settings.Secure.putStringForUser(
+-                    getContentResolver(), KEY_RENDER_SCALE_OVERRIDES, value,
+-                    UserHandle.USER_SYSTEM);
+-            if (!ok) {
+-                throw new IllegalStateException("Settings.Secure.putStringForUser returned false");
++            final List<ActivityManager.RunningAppProcessInfo> processes =
++                    mActivityManager.getRunningAppProcesses();
++            if (processes == null) {
++                return false;
++            }
++            for (ActivityManager.RunningAppProcessInfo proc : processes) {
++                if (proc == null) {
++                    continue;
++                }
++                if (packageName.equals(proc.processName)
++                        || (proc.processName != null
++                                && proc.processName.startsWith(packageName + ":"))) {
++                    return true;
++                }
++                if (proc.pkgList != null) {
++                    for (String procPkg : proc.pkgList) {
++                        if (packageName.equals(procPkg)) {
++                            return true;
++                        }
++                    }
++                }
+             }
+-            return true;
+         } catch (RuntimeException e) {
+-            mRenderScaleOverrides.clear();
+-            mRenderScaleOverrides.putAll(snapshot);
+-            Log.w(TAG, "Failed to update " + KEY_RENDER_SCALE_OVERRIDES
+-                    + " for " + packageName, e);
+-            Toast.makeText(this, R.string.p8_display_update_failed, Toast.LENGTH_SHORT).show();
+-            return false;
++            Log.w(TAG, "Failed to inspect running processes for " + packageName, e);
+         }
++        return false;
+     }
+ 
+     private String getSearchQuery() {
+@@ -703,13 +1075,38 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+     }
+ 
+     private void stopApp(AppItem item) {
+-        try {
+-            mActivityManager.forceStopPackage(item.packageName);
+-            Toast.makeText(this, getString(R.string.p8_display_stop_done, item.label),
+-                    Toast.LENGTH_SHORT).show();
+-        } catch (RuntimeException e) {
+-            Log.w(TAG, "Failed to force stop " + item.packageName, e);
+-            Toast.makeText(this, R.string.p8_display_stop_failed, Toast.LENGTH_SHORT).show();
++        final String pkg = item.packageName;
++        final String label = item.label;
++        runOnExecutor(() -> {
++            try {
++                if (mActivityManager == null) {
++                    throw new IllegalStateException("ActivityManager unavailable");
++                }
++                mActivityManager.forceStopPackage(pkg);
++                mMainHandler.post(() -> {
++                    if (isFinishing() || isDestroyed()) {
++                        return;
++                    }
++                    Toast.makeText(P8DisplayControlActivity.this,
++                            getString(R.string.p8_display_stop_done, label),
++                            Toast.LENGTH_SHORT).show();
++                });
++            } catch (RuntimeException e) {
++                Log.w(TAG, "Failed to force stop " + pkg, e);
++                mMainHandler.post(() -> {
++                    if (isFinishing() || isDestroyed()) {
++                        return;
++                    }
++                    Toast.makeText(P8DisplayControlActivity.this,
++                            R.string.p8_display_stop_failed, Toast.LENGTH_SHORT).show();
++                });
++            }
++        });
++    }
++
++    private void notifyPackageChanged(String packageName) {
++        if (mAdapter != null && packageName != null) {
++            mAdapter.notifyPackageChanged(packageName);
+         }
+     }
+ 
+@@ -721,30 +1118,36 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+     }
+ 
+     private static int scaleToRadioId(int scale) {
+-        if (scale == SCALE_FAST) {
++        if (scale == SCALE_70) {
+             return R.id.p8_display_radio_scale_70;
+         }
+-        if (scale == SCALE_NATIVE) {
+-            return R.id.p8_display_radio_scale_100;
++        if (scale == SCALE_80) {
++            return R.id.p8_display_radio_scale_80;
+         }
+-        return R.id.p8_display_radio_scale_80;
++        return R.id.p8_display_radio_scale_100;
+     }
+ 
+     private static int radioIdToScale(int radioId) {
+         if (radioId == R.id.p8_display_radio_scale_70) {
+-            return SCALE_FAST;
++            return SCALE_70;
+         }
+         if (radioId == R.id.p8_display_radio_scale_100) {
+-            return SCALE_NATIVE;
++            return SCALE_100;
+         }
+         if (radioId == R.id.p8_display_radio_scale_80) {
+-            return SCALE_DEFAULT;
++            return SCALE_80;
+         }
+         return 0;
+     }
+ 
++    private String formatScaleLabel(int baseResId, boolean isDefault) {
++        final String base = getString(baseResId);
++        return isDefault ? getString(R.string.p8_display_scale_default_suffix, base) : base;
++    }
++
+     private static final class HardExemptContext {
+         String homePackage;
++        String recentsPackage;
+         String imePackage;
+         final Set<String> webViewPackages = new HashSet<>();
+     }
+@@ -755,11 +1158,12 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+         String packageName;
+         int uid;
+         boolean isThirdParty;
++        boolean isGame;
+         boolean hardExempt;
+         boolean managed;
+         boolean highRefresh;
++        int defaultScale;
+         int renderScale;
+-        Drawable icon;
+     }
+ 
+     private interface SwitchToggle {
+@@ -795,22 +1199,57 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+         }
+ 
+         void bind(AppItem item) {
+-            if (item.icon == null) {
+-                try {
+-                    item.icon = item.info.loadIcon(mPackageManager);
+-                } catch (RuntimeException e) {
+-                    Log.w(TAG, "Failed to load icon for " + item.packageName, e);
++            final String pkg = item.packageName;
++            icon.setTag(pkg);
++            final Drawable cachedIcon = mIconCache.get(pkg);
++            if (cachedIcon != null) {
++                icon.setImageDrawable(cachedIcon);
++            } else {
++                icon.setImageDrawable(null);
++                final ApplicationInfo info = item.info;
++                final ImageView iconView = icon;
++                if (!isFinishing() && !isDestroyed() && !mIconExecutor.isShutdown()) {
++                    try {
++                        mIconExecutor.execute(() -> {
++                            Drawable loaded = null;
++                            try {
++                                loaded = info.loadIcon(mPackageManager);
++                            } catch (RuntimeException e) {
++                                Log.w(TAG, "Failed to load icon for " + pkg, e);
++                            }
++                            if (loaded == null) {
++                                return;
++                            }
++                            mIconCache.put(pkg, loaded);
++                            final Drawable result = loaded;
++                            mMainHandler.post(() -> {
++                                if (isFinishing() || isDestroyed()) {
++                                    return;
++                                }
++                                if (pkg.equals(iconView.getTag())) {
++                                    iconView.setImageDrawable(result);
++                                }
++                            });
++                        });
++                    } catch (RejectedExecutionException e) {
++                        Log.w(TAG, "Icon executor rejected task for " + pkg, e);
++                    }
+                 }
+             }
+-            icon.setImageDrawable(item.icon);
+             name.setText(item.label);
+-            packageName.setText(item.packageName);
++            packageName.setText(pkg);
+             readonlyNotice.setVisibility(item.managed ? View.GONE : View.VISIBLE);
+ 
+             final boolean scaleEnabled = item.managed;
+             final boolean refreshToggleEnabled =
+                     item.managed && mRefreshMode == REFRESH_MODE_DYNAMIC;
+ 
++            scale100.setText(formatScaleLabel(R.string.p8_display_scale_100_native,
++                    item.managed && item.defaultScale == SCALE_100));
++            scale80.setText(formatScaleLabel(R.string.p8_display_scale_80_default,
++                    item.managed && item.defaultScale == SCALE_80));
++            scale70.setText(formatScaleLabel(R.string.p8_display_scale_70_fast, false));
++
+             highRefresh.setOnCheckedChangeListener(null);
+             highRefresh.setChecked(item.highRefresh);
+             highRefresh.setEnabled(refreshToggleEnabled);
+@@ -828,12 +1267,10 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+                     return;
+                 }
+                 final boolean previous = item.highRefresh;
+-                item.highRefresh = isChecked;
+-                if (!updateAllowlist(mHighRefreshAllowlist, KEY_HIGH_REFRESH_ALLOWLIST,
+-                        item.packageName, isChecked)) {
+-                    item.highRefresh = previous;
+-                    refreshHolder(AppViewHolder.this);
++                if (isChecked == previous) {
++                    return;
+                 }
++                updateAllowlistAsync(item, isChecked, previous);
+             });
+ 
+             scaleGroup.setOnCheckedChangeListener(null);
+@@ -851,13 +1288,7 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+                 if (level == 0 || level == item.renderScale) {
+                     return;
+                 }
+-                if (updateRenderScaleOverride(item.packageName, level)) {
+-                    item.renderScale = level;
+-                    Toast.makeText(P8DisplayControlActivity.this,
+-                            R.string.p8_display_scale_restart_hint, Toast.LENGTH_SHORT).show();
+-                } else {
+-                    refreshHolder(AppViewHolder.this);
+-                }
++                updateRenderScaleOverrideAsync(item, level, item.renderScale);
+             });
+ 
+             stopButton.setOnClickListener(v -> stopApp(item));
+@@ -873,6 +1304,15 @@ public class P8DisplayControlActivity extends AppCompatActivity {
+             notifyDataSetChanged();
+         }
+ 
++        void notifyPackageChanged(String packageName) {
++            for (int i = 0; i < mItems.size(); i++) {
++                if (packageName.equals(mItems.get(i).packageName)) {
++                    notifyItemChanged(i);
++                    return;
++                }
++            }
++        }
++
+         @NonNull
+         @Override
+         public AppViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+diff --git a/src/com/android/settings/p8/P8DolbyActivity.java b/src/com/android/settings/p8/P8DolbyActivity.java
+index 52bdc51d3aa..52bbb7b4fc5 100644
+--- a/src/com/android/settings/p8/P8DolbyActivity.java
++++ b/src/com/android/settings/p8/P8DolbyActivity.java
+@@ -5,7 +5,9 @@ import android.content.Context;
+ import android.content.ServiceConnection;
+ import android.content.res.Configuration;
+ import android.os.Bundle;
++import android.os.Handler;
+ import android.os.IBinder;
++import android.os.Looper;
+ import android.util.Log;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+@@ -35,18 +37,26 @@ import com.google.android.material.textfield.MaterialAutoCompleteTextView;
+ import com.google.android.material.textfield.TextInputLayout;
+ 
+ import java.util.Locale;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
+ 
+ /**
+  * Embedded Material 3 Dolby Atmos control panel for Settings.
+  *
+  * <p>The DAP AudioEffect is owned by the persistent org.p8.dolby process. This activity binds
+  * to {@code org.p8.dolby.DolbyControlService} while started, reads/writes the shared state over
+- * {@code org.p8.dolby.IDolbyControl}, and unbinds in onStop without stopping the engine.
++ * {@code org.p8.dolby.IDolbyControl} on a background executor, and unbinds in onStop without
++ * stopping the engine.
+  */
+ public class P8DolbyActivity extends AppCompatActivity {
+     private static final String TAG = "P8DolbyActivity";
+     private static final float GEQ_STEP_DB = 1f / 16f;
+     private static final float GEQ_MAX_DB = 12f;
++    private static final long SLIDER_DEBOUNCE_MS = 150L;
++
++    private final ExecutorService mIoExecutor = Executors.newSingleThreadExecutor();
++    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
++    private int mRequestSeq;
+ 
+     @Nullable
+     private P8DolbyControlClient mClient;
+@@ -56,6 +66,18 @@ public class P8DolbyActivity extends AppCompatActivity {
+     private P8DolbyState mState = new P8DolbyState();
+     private String[] mPresetLabels = new String[0];
+ 
++    private final Runnable mDialogCommitRunnable = () -> {
++        if (!mUpdatingUi && mBound && mClient != null && mEngineOk) {
++            saveAndApply(false);
++        }
++    };
++
++    private final Runnable mGeqCommitRunnable = () -> {
++        if (!mUpdatingUi && mBound && mClient != null && mEngineOk) {
++            saveAndApply(false);
++        }
++    };
++
+     private MaterialSwitch mSwMaster;
+     private MaterialSwitch mSwDialog;
+     private MaterialSwitch mSwBass;
+@@ -78,11 +100,12 @@ public class P8DolbyActivity extends AppCompatActivity {
+                 return;
+             }
+             mClient = new P8DolbyControlClient(service);
+-            syncFromService();
++            refreshFromServiceAsync();
+         }
+ 
+         @Override
+         public void onServiceDisconnected(ComponentName name) {
++            cancelPendingSliderCommits();
+             mClient = null;
+             mEngineOk = false;
+             updateStatusText();
+@@ -117,7 +140,13 @@ public class P8DolbyActivity extends AppCompatActivity {
+         mSbDialogAmount.setValueFrom(0f);
+         mSbDialogAmount.setValueTo(16f);
+         mSbDialogAmount.setStepSize(1f);
+-        mSbDialogAmount.setValue(6f);
++        mSbDialogAmount.setValue(7f);
++
++        mTvStatus.setOnClickListener(v -> {
++            if (!mEngineOk) {
++                retryConnect();
++            }
++        });
+ 
+         mPresetLabels = new String[] {
+                 getString(R.string.p8_dolby_geq_preset_flat),
+@@ -160,26 +189,21 @@ public class P8DolbyActivity extends AppCompatActivity {
+         mClient = null;
+         mEngineOk = false;
+         if (!mBound) {
+-            final boolean bound;
+-            try {
+-                bound = bindService(P8DolbyControlClient.createBindIntent(), mConnection,
+-                        Context.BIND_AUTO_CREATE);
+-            } catch (SecurityException e) {
+-                Log.w(TAG, "Unable to bind Dolby control service", e);
+-                mTvStatus.setText(R.string.p8_dolby_status_failed);
+-                updateEnabledState();
+-                return;
+-            }
+-            mBound = bound;
+-            mTvStatus.setText(bound
+-                    ? R.string.p8_dolby_status_connecting
+-                    : R.string.p8_dolby_status_failed);
+-            updateEnabledState();
++            bindDolbyService();
++        }
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        if (mBound && mClient != null) {
++            refreshFromServiceAsync();
+         }
+     }
+ 
+     @Override
+     protected void onStop() {
++        cancelPendingSliderCommits();
+         /* Keep the persistent org.p8.dolby engine alive while the UI is closed. */
+         if (mBound) {
+             unbindService(mConnection);
+@@ -187,30 +211,87 @@ public class P8DolbyActivity extends AppCompatActivity {
+         }
+         mClient = null;
+         mEngineOk = false;
++        mRequestSeq++;
+         super.onStop();
+     }
+ 
++    @Override
++    protected void onDestroy() {
++        cancelPendingSliderCommits();
++        mIoExecutor.shutdownNow();
++        super.onDestroy();
++    }
++
++    private void bindDolbyService() {
++        final boolean bound;
++        try {
++            bound = bindService(P8DolbyControlClient.createBindIntent(), mConnection,
++                    Context.BIND_AUTO_CREATE);
++        } catch (SecurityException e) {
++            Log.w(TAG, "Unable to bind Dolby control service", e);
++            mTvStatus.setText(R.string.p8_dolby_status_failed);
++            mTvStatus.setClickable(true);
++            mTvStatus.setFocusable(true);
++            updateEnabledState();
++            return;
++        }
++        mBound = bound;
++        mTvStatus.setText(bound
++                ? R.string.p8_dolby_status_connecting
++                : R.string.p8_dolby_status_failed);
++        mTvStatus.setClickable(!bound);
++        mTvStatus.setFocusable(!bound);
++        updateEnabledState();
++    }
++
++    private void retryConnect() {
++        if (!mBound) {
++            bindDolbyService();
++        } else if (mClient != null) {
++            mTvStatus.setText(R.string.p8_dolby_status_connecting);
++            refreshFromServiceAsync();
++        }
++    }
++
++    private void cancelPendingSliderCommits() {
++        mMainHandler.removeCallbacks(mDialogCommitRunnable);
++        mMainHandler.removeCallbacks(mGeqCommitRunnable);
++    }
++
+     /* ------------------------------------------------------------------ */
+ 
+-    private void syncFromService() {
++    private void refreshFromServiceAsync() {
+         final P8DolbyControlClient client = mClient;
+-        if (client == null) {
++        if (client == null || !mBound) {
+             mEngineOk = false;
+             updateStatusText();
+             updateEnabledState();
+             return;
+         }
+-        final Bundle bundle = client.getState();
+-        if (bundle == null) {
+-            mEngineOk = false;
+-            updateStatusText();
+-            updateEnabledState();
++        cancelPendingSliderCommits();
++        final int seq = ++mRequestSeq;
++        if (mIoExecutor.isShutdown()) {
+             return;
+         }
+-        mState = P8DolbyState.fromBundle(bundle);
+-        mEngineOk = bundle.getBoolean(P8DolbyState.KEY_ENGINE_OPEN, false);
+-        updateUiFromState();
+-        updateStatusText();
++        mIoExecutor.execute(() -> {
++            final Bundle bundle = client.getState();
++            mMainHandler.post(() -> {
++                if (isFinishing() || isDestroyed() || !mBound || mClient != client
++                        || seq != mRequestSeq) {
++                    return;
++                }
++                if (bundle == null) {
++                    mEngineOk = false;
++                    updateStatusText();
++                    updateEnabledState();
++                    return;
++                }
++                mState = P8DolbyState.fromBundle(bundle);
++                mEngineOk = bundle.getBoolean(P8DolbyState.KEY_ENGINE_OPEN, false);
++                updateUiFromState();
++                updateStatusText();
++            });
++        });
+     }
+ 
+     private void updateStatusText() {
+@@ -221,6 +302,8 @@ public class P8DolbyActivity extends AppCompatActivity {
+                     ? R.string.p8_dolby_status_connected
+                     : R.string.p8_dolby_status_failed);
+         }
++        mTvStatus.setClickable(!mEngineOk);
++        mTvStatus.setFocusable(!mEngineOk);
+     }
+ 
+     private void buildBandRows() {
+@@ -259,8 +342,26 @@ public class P8DolbyActivity extends AppCompatActivity {
+             mBandBars[i] = bar;
+             mBandValues[i] = value;
+ 
+-            bar.addOnChangeListener((slider, sliderValue, fromUser) ->
+-                    mBandValues[band].setText(dbLabel(Math.round(sliderValue * 16f))));
++            bar.addOnChangeListener((slider, sliderValue, fromUser) -> {
++                final int raw = Math.round(sliderValue * 16f);
++                mBandValues[band].setText(dbLabel(raw));
++                if (fromUser && !mUpdatingUi) {
++                    mState.geqBands[band] = raw;
++                    final int customPreset = P8DolbyState.GEQ_PRESET_COUNT - 1;
++                    final boolean needPresetUi = mState.geqPreset != customPreset || !mState.geq;
++                    mState.geqPreset = customPreset;
++                    mState.geq = true;
++                    if (needPresetUi) {
++                        mUpdatingUi = true;
++                        mSpGeqPreset.setText(mPresetLabels[customPreset], false);
++                        mSwGeq.setChecked(true);
++                        mUpdatingUi = false;
++                        updateEnabledState();
++                    }
++                    mMainHandler.removeCallbacks(mGeqCommitRunnable);
++                    mMainHandler.postDelayed(mGeqCommitRunnable, SLIDER_DEBOUNCE_MS);
++                }
++            });
+             bar.addOnSliderTouchListener(new Slider.OnSliderTouchListener() {
+                 @Override
+                 public void onStartTrackingTouch(@NonNull Slider slider) {
+@@ -278,7 +379,8 @@ public class P8DolbyActivity extends AppCompatActivity {
+                     mSpGeqPreset.setText(mPresetLabels[mState.geqPreset], false);
+                     mSwGeq.setChecked(true);
+                     mUpdatingUi = false;
+-                    saveAndApply();
++                    updateEnabledState();
++                    saveAndApply(false);
+                 }
+             });
+         }
+@@ -304,8 +406,9 @@ public class P8DolbyActivity extends AppCompatActivity {
+                     mSwGeq.setChecked(true);
+                     refreshBandBars();
+                     mUpdatingUi = false;
++                    updateEnabledState();
+                 }
+-                saveAndApply();
++                saveAndApply(false);
+             }
+         });
+     }
+@@ -316,7 +419,8 @@ public class P8DolbyActivity extends AppCompatActivity {
+                 return;
+             }
+             mState.master = isChecked;
+-            saveAndApply();
++            updateEnabledState();
++            saveAndApply(false);
+         });
+ 
+         mRgProfile.setOnCheckedChangeListener((group, checkedId) -> {
+@@ -325,8 +429,12 @@ public class P8DolbyActivity extends AppCompatActivity {
+             }
+             final View checked = group.findViewById(checkedId);
+             if (checked != null) {
+-                mState.profile = group.indexOfChild(checked);
+-                saveAndApply();
++                final int newProfile = group.indexOfChild(checked);
++                if (newProfile >= 0 && newProfile != mState.profile) {
++                    cancelPendingSliderCommits();
++                    mState.profile = newProfile;
++                    saveAndApply(true);
++                }
+             }
+         });
+ 
+@@ -335,7 +443,8 @@ public class P8DolbyActivity extends AppCompatActivity {
+                 return;
+             }
+             mState.dialog = isChecked;
+-            saveAndApply();
++            updateEnabledState();
++            saveAndApply(false);
+         });
+ 
+         mSwBass.setOnCheckedChangeListener((buttonView, isChecked) -> {
+@@ -343,7 +452,7 @@ public class P8DolbyActivity extends AppCompatActivity {
+                 return;
+             }
+             mState.bass = isChecked;
+-            saveAndApply();
++            saveAndApply(false);
+         });
+ 
+         mSwSurround.setOnCheckedChangeListener((buttonView, isChecked) -> {
+@@ -351,7 +460,7 @@ public class P8DolbyActivity extends AppCompatActivity {
+                 return;
+             }
+             mState.surround = isChecked;
+-            saveAndApply();
++            saveAndApply(false);
+         });
+ 
+         mSwLeveler.setOnCheckedChangeListener((buttonView, isChecked) -> {
+@@ -359,7 +468,7 @@ public class P8DolbyActivity extends AppCompatActivity {
+                 return;
+             }
+             mState.leveler = isChecked;
+-            saveAndApply();
++            saveAndApply(false);
+         });
+ 
+         mSwGeq.setOnCheckedChangeListener((buttonView, isChecked) -> {
+@@ -367,11 +476,19 @@ public class P8DolbyActivity extends AppCompatActivity {
+                 return;
+             }
+             mState.geq = isChecked;
+-            saveAndApply();
++            updateEnabledState();
++            saveAndApply(false);
+         });
+ 
+-        mSbDialogAmount.addOnChangeListener((slider, value, fromUser) ->
+-                mTvDialogAmount.setText(String.format(Locale.US, "%d", Math.round(value))));
++        mSbDialogAmount.addOnChangeListener((slider, value, fromUser) -> {
++            final int amount = Math.round(value);
++            mTvDialogAmount.setText(String.format(Locale.US, "%d", amount));
++            if (fromUser && !mUpdatingUi) {
++                mState.dialogAmount = amount;
++                mMainHandler.removeCallbacks(mDialogCommitRunnable);
++                mMainHandler.postDelayed(mDialogCommitRunnable, SLIDER_DEBOUNCE_MS);
++            }
++        });
+         mSbDialogAmount.addOnSliderTouchListener(new Slider.OnSliderTouchListener() {
+             @Override
+             public void onStartTrackingTouch(@NonNull Slider slider) {
+@@ -383,17 +500,21 @@ public class P8DolbyActivity extends AppCompatActivity {
+                     return;
+                 }
+                 mState.dialogAmount = Math.round(slider.getValue());
+-                saveAndApply();
++                saveAndApply(false);
+             }
+         });
+ 
+         final View reset = findViewById(R.id.p8_dolby_btn_reset);
+         reset.setOnClickListener(v -> {
++            cancelPendingSliderCommits();
+             final P8DolbyState fresh = new P8DolbyState();
+             fresh.initialized = true;
++            fresh.profile = mState.profile;
++            fresh.dialogAmount = 7;
++            fresh.master = true;
+             mState = fresh;
+             updateUiFromState();
+-            saveAndApply();
++            saveAndApply(false);
+         });
+     }
+ 
+@@ -417,18 +538,41 @@ public class P8DolbyActivity extends AppCompatActivity {
+ 
+     /* ------------------------------------------------------------------ */
+ 
+-    private void saveAndApply() {
++    private void saveAndApply(boolean reloadFromService) {
++        cancelPendingSliderCommits();
+         final P8DolbyControlClient client = mClient;
+-        if (client == null) {
++        if (client == null || !mBound) {
+             mEngineOk = false;
+             updateStatusText();
+             updateEnabledState();
+             return;
+         }
+         mState.initialized = true;
+-        mEngineOk = client.applyState(mState.toBundle());
+-        updateStatusText();
+-        updateEnabledState();
++        final Bundle snapshot = mState.toBundle();
++        final int seq = ++mRequestSeq;
++        if (mIoExecutor.isShutdown()) {
++            return;
++        }
++        mIoExecutor.execute(() -> {
++            final boolean ok = client.applyState(snapshot);
++            final Bundle synced = (ok && reloadFromService) ? client.getState() : null;
++            mMainHandler.post(() -> {
++                if (isFinishing() || isDestroyed() || !mBound || mClient != client
++                        || seq != mRequestSeq) {
++                    return;
++                }
++                if (synced != null) {
++                    mState = P8DolbyState.fromBundle(synced);
++                    mEngineOk = synced.getBoolean(P8DolbyState.KEY_ENGINE_OPEN, false);
++                    updateUiFromState();
++                    updateStatusText();
++                    return;
++                }
++                mEngineOk = ok;
++                updateStatusText();
++                updateEnabledState();
++            });
++        });
+     }
+ 
+     private void updateUiFromState() {
+@@ -467,6 +611,10 @@ public class P8DolbyActivity extends AppCompatActivity {
+     private void updateEnabledState() {
+         final boolean on = mEngineOk && mState.master;
+         mSwMaster.setEnabled(mEngineOk);
++        mRgProfile.setEnabled(on);
++        for (int i = 0; i < mRgProfile.getChildCount(); i++) {
++            mRgProfile.getChildAt(i).setEnabled(on);
++        }
+         mSwDialog.setEnabled(on);
+         mSwBass.setEnabled(on);
+         mSwSurround.setEnabled(on);
+diff --git a/src/com/android/settings/p8/P8OneMindFragment.java b/src/com/android/settings/p8/P8OneMindFragment.java
+index 34af15e780b..ee4b22fe2b3 100644
+--- a/src/com/android/settings/p8/P8OneMindFragment.java
++++ b/src/com/android/settings/p8/P8OneMindFragment.java
+@@ -17,10 +17,14 @@
+ package com.android.settings.p8;
+ 
+ import android.app.settings.SettingsEnums;
++import android.content.ActivityNotFoundException;
++import android.content.ComponentName;
+ import android.content.Context;
++import android.content.Intent;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.Looper;
++import android.util.Log;
+ import android.widget.Toast;
+ 
+ import androidx.preference.Preference;
+@@ -35,8 +39,13 @@ import java.util.concurrent.Executors;
+ /** Native Material 3 Settings page for the Lenovo P8 UIFirst & One Mind scheduling engine. */
+ public class P8OneMindFragment extends SettingsPreferenceFragment
+         implements Preference.OnPreferenceChangeListener {
++    private static final String TAG = "P8OneMindFragment";
+     private static final String KEY_WHITELIST = "p8_onemind_whitelist";
++    private static final String KEY_OPEN_APP_CONTROL = "p8_onemind_open_app_control";
+     private static final String KEY_LIVE_STATS = "p8_onemind_live_stats";
++    private static final String APP_CONTROL_PACKAGE = "com.android.permissioncontroller";
++    private static final String APP_CONTROL_ACTIVITY =
++            "com.android.permissioncontroller.p8.P8AppControlActivity";
+ 
+     private static final String[] TOGGLE_KEYS = {
+             P8OneMindSettings.KEY_UIFIRST_ENABLED,
+@@ -81,6 +90,13 @@ public class P8OneMindFragment extends SettingsPreferenceFragment
+         }
+ 
+         mWhitelistPreference = findPreference(KEY_WHITELIST);
++        final Preference openAppControl = findPreference(KEY_OPEN_APP_CONTROL);
++        if (openAppControl != null) {
++            openAppControl.setOnPreferenceClickListener(preference -> {
++                openAppControlActivity();
++                return true;
++            });
++        }
+         mStatsPreference = findPreference(KEY_LIVE_STATS);
+         if (mStatsPreference != null) {
+             mStatsPreference.setOnPreferenceClickListener(preference -> {
+@@ -121,6 +137,20 @@ public class P8OneMindFragment extends SettingsPreferenceFragment
+         return saved;
+     }
+ 
++    private void openAppControlActivity() {
++        final Context context = getContext();
++        if (context == null) {
++            return;
++        }
++        final Intent intent = new Intent();
++        intent.setComponent(new ComponentName(APP_CONTROL_PACKAGE, APP_CONTROL_ACTIVITY));
++        try {
++            context.startActivity(intent);
++        } catch (ActivityNotFoundException e) {
++            Log.w(TAG, "P8AppControl activity not found", e);
++        }
++    }
++
+     private void refreshUi() {
+         final Context context = getContext();
+         if (context == null) {
+diff --git a/src/com/android/settings/spa/app/appinfo/P8AppControlPreference.kt b/src/com/android/settings/spa/app/appinfo/P8AppControlPreference.kt
+index ab08b0aaafc..7a1397757d8 100644
+--- a/src/com/android/settings/spa/app/appinfo/P8AppControlPreference.kt
++++ b/src/com/android/settings/spa/app/appinfo/P8AppControlPreference.kt
+@@ -20,10 +20,10 @@ import android.content.ActivityNotFoundException
+ import android.content.ComponentName
+ import android.content.Intent
+ import android.content.pm.ApplicationInfo
++import android.os.Process
+ import android.util.Log
+ import androidx.compose.runtime.Composable
+ import androidx.compose.ui.platform.LocalContext
+-import androidx.compose.ui.res.stringResource
+ import com.android.settings.R
+ import com.android.settingslib.spa.widget.preference.Preference
+ import com.android.settingslib.spa.widget.preference.PreferenceModel
+@@ -60,4 +60,5 @@ fun P8AppControlPreference(app: ApplicationInfo) {
+ }
+ 
+ private fun isThirdParty(app: ApplicationInfo): Boolean =
+-    (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0
++    app.uid >= Process.FIRST_APPLICATION_UID &&
++        (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0
+-- 
+2.53.0
+

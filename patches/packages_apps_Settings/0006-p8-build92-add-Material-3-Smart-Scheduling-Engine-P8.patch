@@ -1,0 +1,1110 @@
+From 84d7f1b637ff68c0734a74e15cf0e186b7aabb1c Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sun, 20 Dec 2026 04:04:08 +0800
+Subject: [PATCH] p8-build92: add Material 3 Smart Scheduling Engine (P8
+ OneMind) settings UI
+
+Change-Id: I014a82c921a2bf8c3487d3811d1c689352e9f75e
+---
+ res/values-zh-rCN/p8_one_mind_strings.xml     |  68 +++++
+ res/values-zh-rCN/strings.xml                 |   3 +
+ res/values/p8_one_mind_strings.xml            |  68 +++++
+ res/values/strings.xml                        |   3 +
+ res/xml/p8_one_mind.xml                       | 127 +++++++++
+ res/xml/p8_one_mind_whitelist.xml             |  34 +++
+ res/xml/power_usage_summary.xml               |   8 +
+ .../settings/p8/P8OneMindFragment.java        | 205 ++++++++++++++
+ .../settings/p8/P8OneMindSettings.java        | 259 ++++++++++++++++++
+ .../p8/P8OneMindWhitelistFragment.java        | 234 ++++++++++++++++
+ 10 files changed, 1009 insertions(+)
+ create mode 100644 res/values-zh-rCN/p8_one_mind_strings.xml
+ create mode 100644 res/values/p8_one_mind_strings.xml
+ create mode 100644 res/xml/p8_one_mind.xml
+ create mode 100644 res/xml/p8_one_mind_whitelist.xml
+ create mode 100644 src/com/android/settings/p8/P8OneMindFragment.java
+ create mode 100644 src/com/android/settings/p8/P8OneMindSettings.java
+ create mode 100644 src/com/android/settings/p8/P8OneMindWhitelistFragment.java
+
+diff --git a/res/values-zh-rCN/p8_one_mind_strings.xml b/res/values-zh-rCN/p8_one_mind_strings.xml
+new file mode 100644
+index 00000000000..405f5d311fa
+--- /dev/null
++++ b/res/values-zh-rCN/p8_one_mind_strings.xml
+@@ -0,0 +1,68 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     Copyright (C) 2026 The LineageOS Project
++
++     Licensed under the Apache License, Version 2.0 (the "License");
++     you may not use this file except in compliance with the License.
++     You may obtain a copy of the License at
++
++          http://www.apache.org/licenses/LICENSE-2.0
++
++     Unless required by applicable law or agreed to in writing, software
++     distributed under the License is distributed on an "AS IS" BASIS,
++     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++     See the License for the specific language governing permissions and
++     limitations under the License.
++-->
++<resources>
++    <string name="p8_one_mind_intro">针对联想 P8（3 GB 运存 + 8 核 A53）定制，融合 UIFirst 优先调度、不公平 BFQ I/O 隔离以及 One Mind 墓碑冻结与分层内存回收。</string>
++
++    <!-- Categories -->
++    <string name="p8_one_mind_cat_foreground">前台流畅调度</string>
++    <string name="p8_one_mind_cat_freezer">墓碑冻结与内存清道夫</string>
++    <string name="p8_one_mind_cat_standby">待机续航与防偷跑</string>
++    <string name="p8_one_mind_cat_status">白名单与运行状态</string>
++
++    <!-- Foreground scheduling -->
++    <string name="p8_uifirst_title">UIFirst 关键线程优先（含 Binder 优先级继承）</string>
++    <string name="p8_uifirst_summary">优先调度前台 UI 与渲染线程，并将优先级透传至关联的 Binder 调用</string>
++    <string name="p8_unfair_io_title">不公平 I/O 调度</string>
++    <string name="p8_unfair_io_summary" formatted="false">BFQ 前后台 20:1 权重隔离已随内核启用</string>
++
++    <!-- Freezer & memory scavenger -->
++    <string name="p8_onemind_freezer_title">智能阶梯墓碑冻结</string>
++    <string name="p8_onemind_freezer_summary">后台应用冷态 3 秒 / 热态 6 秒快速冻结，降低闲置 CPU 消耗</string>
++    <string name="p8_onemind_screenoff_freeze_title">灭屏极速深冻</string>
++    <string name="p8_onemind_screenoff_freeze_summary">灭屏 5 秒后立即深度冻结符合条件的后台应用</string>
++    <string name="p8_onemind_mem_scavenger_title">冷热分层内存清道夫</string>
++    <string name="p8_onemind_mem_scavenger_summary">通过 process_madvise 分层回收冷内存，并在应用启动前预清理</string>
++
++    <!-- Standby & wakeup control -->
++    <string name="p8_onemind_wakeup_cut_title">切断后台任务唤醒</string>
++    <string name="p8_onemind_wakeup_cut_summary">拦截不必要的后台 JobScheduler 任务唤醒</string>
++    <string name="p8_onemind_alarm_align_title">灭屏唤醒批量对齐</string>
++    <string name="p8_onemind_alarm_align_summary">灭屏后将后台 Alarm 唤醒按 5 分钟窗口批量对齐</string>
++    <string name="p8_onemind_reaper_title">异常唤醒锁托管与进程收割</string>
++    <string name="p8_onemind_reaper_summary">接管失控的局部唤醒锁并收割异常后台进程</string>
++
++    <!-- Whitelist & live status -->
++    <string name="p8_onemind_whitelist_title">One Mind 保活白名单</string>
++    <string name="p8_onemind_whitelist_empty_summary">未设置白名单</string>
++    <string name="p8_onemind_whitelist_count_one">已豁免 %1$d 个应用</string>
++    <string name="p8_onemind_whitelist_count_other">已豁免 %1$d 个应用</string>
++
++    <string name="p8_onemind_stats_title">实时运行统计</string>
++    <string name="p8_onemind_stats_loading">正在读取运行统计…</string>
++    <string name="p8_onemind_stats_format">当前冻结：%1$s · 快速冻结：%2$s · 内存压缩：%3$s\n热应用：%4$s · 进程收割：%5$s\nUIFirst：%6$s · 抢占：%7$s · 抑制：%8$s · Binder 继承：%9$s\n任务拦截：%10$s · 唤醒对齐：%11$s · 锁托管：%12$s\n点击立即刷新</string>
++    <string name="p8_onemind_stats_state_on">已启用</string>
++    <string name="p8_onemind_stats_state_off">已关闭</string>
++    <string name="p8_onemind_stats_refreshed">统计已刷新</string>
++
++    <string name="p8_one_mind_footer">所有开关修改后立即生效，无需重启设备。</string>
++
++    <!-- Whitelist subpage -->
++    <string name="p8_onemind_whitelist_intro">加入白名单的第三方应用将被豁免 One Mind 快速冻结、内存清道夫与唤醒限制。</string>
++    <string name="p8_onemind_whitelist_apps_category">第三方应用</string>
++    <string name="p8_onemind_whitelist_loading">正在加载已安装应用…</string>
++    <string name="p8_onemind_whitelist_no_apps">未发现用户安装的第三方应用</string>
++</resources>
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index ee8c91dcd34..f3dbc3faf14 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -5560,4 +5560,7 @@
+     <string name="p8_performance_profile_title">性能配置文件</string>
+     <string name="p8_performance_profile_summary">省电 / 均衡 / 高性能；默认均衡，高性能在息屏后自动回落</string>
+     <string name="keywords_p8_performance_profile">性能配置文件, 性能模式, 省电, 均衡, 高性能, CPU, GPU</string>
++    <string name="p8_one_mind_title">智能调度引擎</string>
++    <string name="p8_one_mind_entry_summary">UIFirst 优先调度、不公平 I/O 与 One Mind 墓碑冻结</string>
++    <string name="p8_one_mind_keywords">智能调度引擎, UIFirst, One Mind, 墓碑冻结, 内存清道夫, 不公平 IO, BFQ, 唤醒对齐, 唤醒锁</string>
+ </resources>
+diff --git a/res/values/p8_one_mind_strings.xml b/res/values/p8_one_mind_strings.xml
+new file mode 100644
+index 00000000000..fa4a0a0c544
+--- /dev/null
++++ b/res/values/p8_one_mind_strings.xml
+@@ -0,0 +1,68 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     Copyright (C) 2026 The LineageOS Project
++
++     Licensed under the Apache License, Version 2.0 (the "License");
++     you may not use this file except in compliance with the License.
++     You may obtain a copy of the License at
++
++          http://www.apache.org/licenses/LICENSE-2.0
++
++     Unless required by applicable law or agreed to in writing, software
++     distributed under the License is distributed on an "AS IS" BASIS,
++     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++     See the License for the specific language governing permissions and
++     limitations under the License.
++-->
++<resources>
++    <string name="p8_one_mind_intro">Tuned for Lenovo P8 (3 GB RAM + 8x A53). Combines UIFirst priority scheduling, unfair BFQ I/O isolation, and One Mind background freezing and memory reclamation.</string>
++
++    <!-- Categories -->
++    <string name="p8_one_mind_cat_foreground">Foreground scheduling</string>
++    <string name="p8_one_mind_cat_freezer">Freezer &amp; memory scavenger</string>
++    <string name="p8_one_mind_cat_standby">Standby &amp; wakeup control</string>
++    <string name="p8_one_mind_cat_status">Whitelist &amp; live status</string>
++
++    <!-- Foreground scheduling -->
++    <string name="p8_uifirst_title">UIFirst critical thread priority</string>
++    <string name="p8_uifirst_summary">Prioritize foreground UI and RenderThread with Binder priority inheritance</string>
++    <string name="p8_unfair_io_title">Unfair I/O scheduling</string>
++    <string name="p8_unfair_io_summary" formatted="false">BFQ 20:1 foreground-to-background weight isolation is active in the kernel</string>
++
++    <!-- Freezer & memory scavenger -->
++    <string name="p8_onemind_freezer_title">Tiered fast freezer</string>
++    <string name="p8_onemind_freezer_summary">Freeze background apps in 3s (cold) or 6s (hot) to cut idle CPU usage</string>
++    <string name="p8_onemind_screenoff_freeze_title">Screen-off deep freeze</string>
++    <string name="p8_onemind_screenoff_freeze_summary">Quickly deep-freeze eligible background apps 5s after the screen turns off</string>
++    <string name="p8_onemind_mem_scavenger_title">Hot/cold memory scavenger</string>
++    <string name="p8_onemind_mem_scavenger_summary">Reclaim cold background pages with process_madvise and before app launches</string>
++
++    <!-- Standby & wakeup control -->
++    <string name="p8_onemind_wakeup_cut_title">Background job wakeup cut</string>
++    <string name="p8_onemind_wakeup_cut_summary">Suppress unnecessary background JobScheduler wakeups</string>
++    <string name="p8_onemind_alarm_align_title">Screen-off alarm alignment</string>
++    <string name="p8_onemind_alarm_align_summary">Batch background alarms into 5-minute windows while the screen is off</string>
++    <string name="p8_onemind_reaper_title">WakeLock hosting &amp; process reaper</string>
++    <string name="p8_onemind_reaper_summary">Host runaway partial WakeLocks and reap abnormal background processes</string>
++
++    <!-- Whitelist & live status -->
++    <string name="p8_onemind_whitelist_title">One Mind keep-alive whitelist</string>
++    <string name="p8_onemind_whitelist_empty_summary">No exempted apps</string>
++    <string name="p8_onemind_whitelist_count_one">%1$d app exempted</string>
++    <string name="p8_onemind_whitelist_count_other">%1$d apps exempted</string>
++
++    <string name="p8_onemind_stats_title">Live telemetry</string>
++    <string name="p8_onemind_stats_loading">Reading runtime statistics…</string>
++    <string name="p8_onemind_stats_format">Frozen now: %1$s · Fast freezes: %2$s · Compacts: %3$s\nHot apps: %4$s · Reaped: %5$s\nUIFirst: %6$s · Preempts: %7$s · Suppressed: %8$s · Binder: %9$s\nJobs cut: %10$s · Alarms aligned: %11$s · WakeLocks hosted: %12$s\nTap to refresh</string>
++    <string name="p8_onemind_stats_state_on">On</string>
++    <string name="p8_onemind_stats_state_off">Off</string>
++    <string name="p8_onemind_stats_refreshed">Statistics refreshed</string>
++
++    <string name="p8_one_mind_footer">All changes take effect immediately without rebooting.</string>
++
++    <!-- Whitelist subpage -->
++    <string name="p8_onemind_whitelist_intro">Exempted third-party apps are excluded from One Mind fast freezing, memory scavenging, and wakeup limits.</string>
++    <string name="p8_onemind_whitelist_apps_category">Third-party apps</string>
++    <string name="p8_onemind_whitelist_loading">Loading installed apps…</string>
++    <string name="p8_onemind_whitelist_no_apps">No user-installed third-party apps found</string>
++</resources>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 7b27dc10d64..ba04527b0f8 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -13944,4 +13944,7 @@
+     <string name="p8_performance_profile_title">Performance profile</string>
+     <string name="p8_performance_profile_summary">Power save / Balanced / High performance; balanced by default, high performance pauses when the screen turns off</string>
+     <string name="keywords_p8_performance_profile">performance profile, power save, balanced, high performance, CPU, GPU</string>
++    <string name="p8_one_mind_title">Smart Scheduling Engine</string>
++    <string name="p8_one_mind_entry_summary">UIFirst priority, unfair I/O, and One Mind freezer</string>
++    <string name="p8_one_mind_keywords">UIFirst, One Mind, freezer, memory scavenger, unfair IO, BFQ, wakeup, alarm, wakelock, scheduling</string>
+ </resources>
+diff --git a/res/xml/p8_one_mind.xml b/res/xml/p8_one_mind.xml
+new file mode 100644
+index 00000000000..ebe98dc4bef
+--- /dev/null
++++ b/res/xml/p8_one_mind.xml
+@@ -0,0 +1,127 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     Copyright (C) 2026 The LineageOS Project
++
++     Licensed under the Apache License, Version 2.0 (the "License");
++     you may not use this file except in compliance with the License.
++     You may obtain a copy of the License at
++
++          http://www.apache.org/licenses/LICENSE-2.0
++
++     Unless required by applicable law or agreed to in writing, software
++     distributed under the License is distributed on an "AS IS" BASIS,
++     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++     See the License for the specific language governing permissions and
++     limitations under the License.
++-->
++
++<PreferenceScreen
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:settings="http://schemas.android.com/apk/res-auto"
++    android:title="@string/p8_one_mind_title"
++    settings:searchable="false">
++
++    <com.android.settingslib.widget.TopIntroPreference
++        android:key="p8_one_mind_intro"
++        android:title="@string/p8_one_mind_intro"
++        android:selectable="false"
++        settings:searchable="false" />
++
++    <PreferenceCategory
++        android:key="p8_one_mind_cat_foreground"
++        android:title="@string/p8_one_mind_cat_foreground">
++
++        <SwitchPreferenceCompat
++            android:key="p8_uifirst_enabled"
++            android:title="@string/p8_uifirst_title"
++            android:summary="@string/p8_uifirst_summary"
++            android:persistent="false"
++            settings:searchable="false" />
++
++        <Preference
++            android:key="p8_unfair_io_status"
++            android:title="@string/p8_unfair_io_title"
++            android:summary="@string/p8_unfair_io_summary"
++            android:selectable="false"
++            android:persistent="false"
++            settings:searchable="false" />
++    </PreferenceCategory>
++
++    <PreferenceCategory
++        android:key="p8_one_mind_cat_freezer"
++        android:title="@string/p8_one_mind_cat_freezer">
++
++        <SwitchPreferenceCompat
++            android:key="p8_onemind_freezer_enabled"
++            android:title="@string/p8_onemind_freezer_title"
++            android:summary="@string/p8_onemind_freezer_summary"
++            android:persistent="false"
++            settings:searchable="false" />
++
++        <SwitchPreferenceCompat
++            android:key="p8_onemind_screenoff_freeze"
++            android:title="@string/p8_onemind_screenoff_freeze_title"
++            android:summary="@string/p8_onemind_screenoff_freeze_summary"
++            android:persistent="false"
++            settings:searchable="false" />
++
++        <SwitchPreferenceCompat
++            android:key="p8_onemind_mem_scavenger"
++            android:title="@string/p8_onemind_mem_scavenger_title"
++            android:summary="@string/p8_onemind_mem_scavenger_summary"
++            android:persistent="false"
++            settings:searchable="false" />
++    </PreferenceCategory>
++
++    <PreferenceCategory
++        android:key="p8_one_mind_cat_standby"
++        android:title="@string/p8_one_mind_cat_standby">
++
++        <SwitchPreferenceCompat
++            android:key="p8_onemind_wakeup_cut"
++            android:title="@string/p8_onemind_wakeup_cut_title"
++            android:summary="@string/p8_onemind_wakeup_cut_summary"
++            android:persistent="false"
++            settings:searchable="false" />
++
++        <SwitchPreferenceCompat
++            android:key="p8_onemind_alarm_align"
++            android:title="@string/p8_onemind_alarm_align_title"
++            android:summary="@string/p8_onemind_alarm_align_summary"
++            android:persistent="false"
++            settings:searchable="false" />
++
++        <SwitchPreferenceCompat
++            android:key="p8_onemind_reaper_enabled"
++            android:title="@string/p8_onemind_reaper_title"
++            android:summary="@string/p8_onemind_reaper_summary"
++            android:persistent="false"
++            settings:searchable="false" />
++    </PreferenceCategory>
++
++    <PreferenceCategory
++        android:key="p8_one_mind_cat_status"
++        android:title="@string/p8_one_mind_cat_status">
++
++        <Preference
++            android:key="p8_onemind_whitelist"
++            android:fragment="com.android.settings.p8.P8OneMindWhitelistFragment"
++            android:title="@string/p8_onemind_whitelist_title"
++            android:summary="@string/p8_onemind_whitelist_empty_summary"
++            android:persistent="false"
++            settings:searchable="false" />
++
++        <Preference
++            android:key="p8_onemind_live_stats"
++            android:title="@string/p8_onemind_stats_title"
++            android:summary="@string/p8_onemind_stats_loading"
++            android:persistent="false"
++            settings:searchable="false" />
++    </PreferenceCategory>
++
++    <com.android.settingslib.widget.FooterPreference
++        android:key="p8_one_mind_footer"
++        android:title="@string/p8_one_mind_footer"
++        android:selectable="false"
++        settings:searchable="false" />
++</PreferenceScreen>
+diff --git a/res/xml/p8_one_mind_whitelist.xml b/res/xml/p8_one_mind_whitelist.xml
+new file mode 100644
+index 00000000000..03fc3f7129f
+--- /dev/null
++++ b/res/xml/p8_one_mind_whitelist.xml
+@@ -0,0 +1,34 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     Copyright (C) 2026 The LineageOS Project
++
++     Licensed under the Apache License, Version 2.0 (the "License");
++     you may not use this file except in compliance with the License.
++     You may obtain a copy of the License at
++
++          http://www.apache.org/licenses/LICENSE-2.0
++
++     Unless required by applicable law or agreed to in writing, software
++     distributed under the License is distributed on an "AS IS" BASIS,
++     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++     See the License for the specific language governing permissions and
++     limitations under the License.
++-->
++
++<PreferenceScreen
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:settings="http://schemas.android.com/apk/res-auto"
++    android:title="@string/p8_onemind_whitelist_title"
++    settings:searchable="false">
++
++    <com.android.settingslib.widget.TopIntroPreference
++        android:key="p8_onemind_whitelist_intro"
++        android:title="@string/p8_onemind_whitelist_intro"
++        android:selectable="false"
++        settings:searchable="false" />
++
++    <PreferenceCategory
++        android:key="p8_onemind_whitelist_apps"
++        android:title="@string/p8_onemind_whitelist_apps_category"
++        settings:searchable="false" />
++</PreferenceScreen>
+diff --git a/res/xml/power_usage_summary.xml b/res/xml/power_usage_summary.xml
+index 49192eb6984..7f0e0ab8295 100644
+--- a/res/xml/power_usage_summary.xml
++++ b/res/xml/power_usage_summary.xml
+@@ -65,6 +65,14 @@
+         android:summary="@string/p8_performance_profile_summary"
+         settings:keywords="@string/keywords_p8_performance_profile" />
+ 
++    <!-- Lenovo P8: smart scheduling engine (UIFirst + One Mind) -->
++    <Preference
++        android:key="p8_one_mind"
++        android:fragment="com.android.settings.p8.P8OneMindFragment"
++        android:title="@string/p8_one_mind_title"
++        android:summary="@string/p8_one_mind_entry_summary"
++        settings:keywords="@string/p8_one_mind_keywords" />
++
+     <Preference
+         android:fragment="com.android.settings.fuelgauge.SmartBatterySettings"
+         android:key="smart_battery_manager"
+diff --git a/src/com/android/settings/p8/P8OneMindFragment.java b/src/com/android/settings/p8/P8OneMindFragment.java
+new file mode 100644
+index 00000000000..34af15e780b
+--- /dev/null
++++ b/src/com/android/settings/p8/P8OneMindFragment.java
+@@ -0,0 +1,205 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.p8;
++
++import android.app.settings.SettingsEnums;
++import android.content.Context;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.widget.Toast;
++
++import androidx.preference.Preference;
++import androidx.preference.SwitchPreferenceCompat;
++
++import com.android.settings.R;
++import com.android.settings.SettingsPreferenceFragment;
++
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/** Native Material 3 Settings page for the Lenovo P8 UIFirst & One Mind scheduling engine. */
++public class P8OneMindFragment extends SettingsPreferenceFragment
++        implements Preference.OnPreferenceChangeListener {
++    private static final String KEY_WHITELIST = "p8_onemind_whitelist";
++    private static final String KEY_LIVE_STATS = "p8_onemind_live_stats";
++
++    private static final String[] TOGGLE_KEYS = {
++            P8OneMindSettings.KEY_UIFIRST_ENABLED,
++            P8OneMindSettings.KEY_FREEZER_ENABLED,
++            P8OneMindSettings.KEY_SCREENOFF_FREEZE,
++            P8OneMindSettings.KEY_MEM_SCAVENGER,
++            P8OneMindSettings.KEY_WAKEUP_CUT,
++            P8OneMindSettings.KEY_ALARM_ALIGN,
++            P8OneMindSettings.KEY_REAPER_ENABLED,
++    };
++
++    private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
++    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
++
++    private Preference mWhitelistPreference;
++    private Preference mStatsPreference;
++    private boolean mDestroyed;
++
++    public P8OneMindFragment() {
++        // Required public no-arg constructor for fragment inflation from preferences XML.
++    }
++
++    @Override
++    public int getMetricsCategory() {
++        return SettingsEnums.FUELGAUGE_POWER_USAGE_SUMMARY_V2;
++    }
++
++    @Override
++    protected int getPreferenceScreenResId() {
++        return R.xml.p8_one_mind;
++    }
++
++    @Override
++    public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
++        super.onCreatePreferences(savedInstanceState, rootKey);
++
++        for (String key : TOGGLE_KEYS) {
++            final SwitchPreferenceCompat pref = findPreference(key);
++            if (pref != null) {
++                pref.setOnPreferenceChangeListener(this);
++            }
++        }
++
++        mWhitelistPreference = findPreference(KEY_WHITELIST);
++        mStatsPreference = findPreference(KEY_LIVE_STATS);
++        if (mStatsPreference != null) {
++            mStatsPreference.setOnPreferenceClickListener(preference -> {
++                refreshTelemetry(true);
++                return true;
++            });
++        }
++
++        refreshUi();
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        refreshUi();
++    }
++
++    @Override
++    public void onDestroy() {
++        mDestroyed = true;
++        mMainHandler.removeCallbacksAndMessages(null);
++        mExecutor.shutdownNow();
++        super.onDestroy();
++    }
++
++    @Override
++    public boolean onPreferenceChange(Preference preference, Object newValue) {
++        final Context context = getContext();
++        if (context == null || !(newValue instanceof Boolean)) {
++            return false;
++        }
++        final String key = preference.getKey();
++        final boolean enabled = (Boolean) newValue;
++        final boolean saved = P8OneMindSettings.setToggle(context, key, enabled);
++        if (saved && P8OneMindSettings.KEY_UIFIRST_ENABLED.equals(key)) {
++            refreshTelemetry(false);
++        }
++        return saved;
++    }
++
++    private void refreshUi() {
++        final Context context = getContext();
++        if (context == null) {
++            return;
++        }
++        for (String key : TOGGLE_KEYS) {
++            final SwitchPreferenceCompat pref = findPreference(key);
++            if (pref != null) {
++                pref.setChecked(P8OneMindSettings.getToggle(context, key));
++            }
++        }
++        updateWhitelistSummary(context);
++        refreshTelemetry(false);
++    }
++
++    private void updateWhitelistSummary(Context context) {
++        if (mWhitelistPreference == null) {
++            return;
++        }
++        final int count = P8OneMindSettings.getWhitelist(context).size();
++        if (count <= 0) {
++            mWhitelistPreference.setSummary(R.string.p8_onemind_whitelist_empty_summary);
++        } else if (count == 1) {
++            mWhitelistPreference.setSummary(
++                    getString(R.string.p8_onemind_whitelist_count_one, count));
++        } else {
++            mWhitelistPreference.setSummary(
++                    getString(R.string.p8_onemind_whitelist_count_other, count));
++        }
++    }
++
++    private void refreshTelemetry(boolean showToast) {
++        final Context context = getContext();
++        if (context == null || mStatsPreference == null || mDestroyed) {
++            return;
++        }
++        final Context appContext = context.getApplicationContext();
++        mExecutor.execute(() -> {
++            final P8OneMindSettings.TelemetrySnapshot snapshot =
++                    P8OneMindSettings.readTelemetry(appContext);
++            mMainHandler.post(() -> {
++                if (mDestroyed || !isAdded() || mStatsPreference == null) {
++                    return;
++                }
++                final String uiFirstState = formatEnableState(snapshot.uiFirstEnable);
++                mStatsPreference.setSummary(getString(
++                        R.string.p8_onemind_stats_format,
++                        snapshot.frozenNow,
++                        snapshot.fastFreezes,
++                        snapshot.compacts,
++                        snapshot.hotApps,
++                        snapshot.reaped,
++                        uiFirstState,
++                        snapshot.uiFirstPreempts,
++                        snapshot.uiFirstSuppressed,
++                        snapshot.uiFirstBinderInherits,
++                        snapshot.jobsCut,
++                        snapshot.alarmsAligned,
++                        snapshot.wakeLocksHosted));
++                if (showToast) {
++                    final Context toastContext = getContext();
++                    if (toastContext != null) {
++                        Toast.makeText(
++                                toastContext,
++                                R.string.p8_onemind_stats_refreshed,
++                                Toast.LENGTH_SHORT).show();
++                    }
++                }
++            });
++        });
++    }
++
++    private String formatEnableState(String raw) {
++        if ("1".equals(raw)) {
++            return getString(R.string.p8_onemind_stats_state_on);
++        }
++        if ("0".equals(raw)) {
++            return getString(R.string.p8_onemind_stats_state_off);
++        }
++        return raw;
++    }
++}
+diff --git a/src/com/android/settings/p8/P8OneMindSettings.java b/src/com/android/settings/p8/P8OneMindSettings.java
+new file mode 100644
+index 00000000000..18597239f3c
+--- /dev/null
++++ b/src/com/android/settings/p8/P8OneMindSettings.java
+@@ -0,0 +1,259 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.p8;
++
++import android.content.ContentResolver;
++import android.content.Context;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.text.TextUtils;
++import android.util.ArrayMap;
++import android.util.Log;
++
++import java.io.BufferedReader;
++import java.io.File;
++import java.io.FileReader;
++import java.io.IOException;
++import java.util.Map;
++import java.util.Set;
++import java.util.TreeSet;
++
++/** Shared Settings.Secure / Settings.Global / sysfs contract for P8 One Mind & UIFirst. */
++final class P8OneMindSettings {
++    private static final String TAG = "P8OneMindSettings";
++
++    // Settings.Secure toggle keys (1 = enabled [default], 0 = disabled)
++    static final String KEY_UIFIRST_ENABLED = "p8_uifirst_enabled";
++    static final String KEY_FREEZER_ENABLED = "p8_onemind_freezer_enabled";
++    static final String KEY_SCREENOFF_FREEZE = "p8_onemind_screenoff_freeze";
++    static final String KEY_MEM_SCAVENGER = "p8_onemind_mem_scavenger";
++    static final String KEY_WAKEUP_CUT = "p8_onemind_wakeup_cut";
++    static final String KEY_ALARM_ALIGN = "p8_onemind_alarm_align";
++    static final String KEY_REAPER_ENABLED = "p8_onemind_reaper_enabled";
++
++    // Settings.Secure whitelist key (comma-separated third-party package names)
++    static final String KEY_WHITELIST = "p8_onemind_whitelist";
++
++    // Settings.Global telemetry keys
++    static final String GLOBAL_STATS_AM = "p8_onemind_stats_am";
++    static final String GLOBAL_STATS_JOBS = "p8_onemind_stats_jobs";
++    static final String GLOBAL_STATS_ALARMS = "p8_onemind_stats_alarms";
++    static final String GLOBAL_STATS_WL = "p8_onemind_stats_wl";
++
++    // Kernel UIFirst telemetry sysfs node
++    private static final String SYSFS_UIFIRST_STATS = "/sys/kernel/p8_uifirst/stats";
++
++    static final String MISSING = "--";
++
++    static final class TelemetrySnapshot {
++        final String frozenNow;
++        final String fastFreezes;
++        final String compacts;
++        final String hotApps;
++        final String reaped;
++        final String uiFirstEnable;
++        final String uiFirstPreempts;
++        final String uiFirstSuppressed;
++        final String uiFirstBinderInherits;
++        final String jobsCut;
++        final String alarmsAligned;
++        final String wakeLocksHosted;
++
++        TelemetrySnapshot(
++                String frozenNow,
++                String fastFreezes,
++                String compacts,
++                String hotApps,
++                String reaped,
++                String uiFirstEnable,
++                String uiFirstPreempts,
++                String uiFirstSuppressed,
++                String uiFirstBinderInherits,
++                String jobsCut,
++                String alarmsAligned,
++                String wakeLocksHosted) {
++            this.frozenNow = frozenNow;
++            this.fastFreezes = fastFreezes;
++            this.compacts = compacts;
++            this.hotApps = hotApps;
++            this.reaped = reaped;
++            this.uiFirstEnable = uiFirstEnable;
++            this.uiFirstPreempts = uiFirstPreempts;
++            this.uiFirstSuppressed = uiFirstSuppressed;
++            this.uiFirstBinderInherits = uiFirstBinderInherits;
++            this.jobsCut = jobsCut;
++            this.alarmsAligned = alarmsAligned;
++            this.wakeLocksHosted = wakeLocksHosted;
++        }
++    }
++
++    private P8OneMindSettings() {
++    }
++
++    static boolean getToggle(Context context, String key) {
++        try {
++            return Settings.Secure.getIntForUser(
++                    context.getContentResolver(), key, 1, UserHandle.USER_SYSTEM) != 0;
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Unable to read " + key + " from Settings.Secure", e);
++            return true;
++        }
++    }
++
++    static boolean setToggle(Context context, String key, boolean enabled) {
++        try {
++            return Settings.Secure.putIntForUser(
++                    context.getContentResolver(),
++                    key,
++                    enabled ? 1 : 0,
++                    UserHandle.USER_SYSTEM);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Unable to write " + key + "=" + enabled + " to Settings.Secure", e);
++            return false;
++        }
++    }
++
++    static Set<String> getWhitelist(Context context) {
++        final TreeSet<String> result = new TreeSet<>();
++        try {
++            final String raw = Settings.Secure.getStringForUser(
++                    context.getContentResolver(), KEY_WHITELIST, UserHandle.USER_SYSTEM);
++            if (!TextUtils.isEmpty(raw)) {
++                final String[] parts = raw.split(",");
++                for (String part : parts) {
++                    final String pkg = part.trim();
++                    if (!pkg.isEmpty()) {
++                        result.add(pkg);
++                    }
++                }
++            }
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Unable to read " + KEY_WHITELIST + " from Settings.Secure", e);
++        }
++        return result;
++    }
++
++    static boolean setWhitelist(Context context, Set<String> packages) {
++        final TreeSet<String> sorted = new TreeSet<>();
++        if (packages != null) {
++            for (String pkg : packages) {
++                if (pkg != null) {
++                    final String trimmed = pkg.trim();
++                    if (!trimmed.isEmpty()) {
++                        sorted.add(trimmed);
++                    }
++                }
++            }
++        }
++        final String joined = TextUtils.join(",", sorted);
++        try {
++            return Settings.Secure.putStringForUser(
++                    context.getContentResolver(),
++                    KEY_WHITELIST,
++                    joined,
++                    UserHandle.USER_SYSTEM);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Unable to write " + KEY_WHITELIST + " to Settings.Secure", e);
++            return false;
++        }
++    }
++
++    static TelemetrySnapshot readTelemetry(Context context) {
++        final ContentResolver resolver = context.getContentResolver();
++        final Map<String, String> amStats = parseKeyValuePairs(readGlobalString(resolver,
++                GLOBAL_STATS_AM));
++        final Map<String, String> uiFirstStats = parseKeyValuePairs(
++                readSysfsFile(SYSFS_UIFIRST_STATS));
++
++        return new TelemetrySnapshot(
++                valueOrMissing(amStats, "frozen_now"),
++                valueOrMissing(amStats, "fast_freezes"),
++                valueOrMissing(amStats, "compacts"),
++                valueOrMissing(amStats, "hot_apps"),
++                valueOrMissing(amStats, "reaped"),
++                valueOrMissing(uiFirstStats, "enable"),
++                valueOrMissing(uiFirstStats, "preempts"),
++                valueOrMissing(uiFirstStats, "suppressed"),
++                valueOrMissing(uiFirstStats, "binder_inherits"),
++                readGlobalIntAsString(resolver, GLOBAL_STATS_JOBS),
++                readGlobalIntAsString(resolver, GLOBAL_STATS_ALARMS),
++                readGlobalIntAsString(resolver, GLOBAL_STATS_WL));
++    }
++
++    private static String readGlobalString(ContentResolver resolver, String key) {
++        try {
++            return Settings.Global.getString(resolver, key);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Unable to read " + key + " from Settings.Global", e);
++            return null;
++        }
++    }
++
++    private static String readGlobalIntAsString(ContentResolver resolver, String key) {
++        final String raw = readGlobalString(resolver, key);
++        if (TextUtils.isEmpty(raw)) {
++            return MISSING;
++        }
++        final String trimmed = raw.trim();
++        return trimmed.isEmpty() ? MISSING : trimmed;
++    }
++
++    private static String readSysfsFile(String path) {
++        final File file = new File(path);
++        if (!file.canRead()) {
++            return null;
++        }
++        final StringBuilder sb = new StringBuilder();
++        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
++            String line;
++            while ((line = reader.readLine()) != null) {
++                if (sb.length() > 0) {
++                    sb.append(' ');
++                }
++                sb.append(line.trim());
++            }
++            return sb.toString();
++        } catch (IOException | RuntimeException e) {
++            return null;
++        }
++    }
++
++    private static Map<String, String> parseKeyValuePairs(String raw) {
++        final ArrayMap<String, String> map = new ArrayMap<>();
++        if (TextUtils.isEmpty(raw)) {
++            return map;
++        }
++        final String[] tokens = raw.split("[,\\s]+");
++        for (String token : tokens) {
++            final int eq = token.indexOf('=');
++            if (eq <= 0 || eq >= token.length() - 1) {
++                continue;
++            }
++            final String key = token.substring(0, eq).trim();
++            final String value = token.substring(eq + 1).trim();
++            if (!key.isEmpty() && !value.isEmpty()) {
++                map.put(key, value);
++            }
++        }
++        return map;
++    }
++
++    private static String valueOrMissing(Map<String, String> map, String key) {
++        final String value = map.get(key);
++        return TextUtils.isEmpty(value) ? MISSING : value;
++    }
++}
+diff --git a/src/com/android/settings/p8/P8OneMindWhitelistFragment.java b/src/com/android/settings/p8/P8OneMindWhitelistFragment.java
+new file mode 100644
+index 00000000000..396b8bb6eb1
+--- /dev/null
++++ b/src/com/android/settings/p8/P8OneMindWhitelistFragment.java
+@@ -0,0 +1,234 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.p8;
++
++import android.app.settings.SettingsEnums;
++import android.content.Context;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageManager;
++import android.graphics.drawable.Drawable;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.Process;
++
++import androidx.preference.Preference;
++import androidx.preference.PreferenceCategory;
++import androidx.preference.SwitchPreferenceCompat;
++
++import com.android.settings.R;
++import com.android.settings.SettingsPreferenceFragment;
++
++import java.text.Collator;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++import java.util.TreeSet;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/** Material 3 whitelist editor for third-party apps exempted from One Mind policies. */
++public class P8OneMindWhitelistFragment extends SettingsPreferenceFragment {
++    private static final String KEY_APPS_CATEGORY = "p8_onemind_whitelist_apps";
++    private static final String KEY_STATUS_PLACEHOLDER = "p8_onemind_whitelist_status";
++
++    private static final class AppEntry {
++        final String packageName;
++        final CharSequence label;
++        final Drawable icon;
++        final boolean whitelisted;
++
++        AppEntry(String packageName, CharSequence label, Drawable icon, boolean whitelisted) {
++            this.packageName = packageName;
++            this.label = label;
++            this.icon = icon;
++            this.whitelisted = whitelisted;
++        }
++    }
++
++    private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
++    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
++    private final TreeSet<String> mWhitelistedPackages = new TreeSet<>();
++
++    private PreferenceCategory mAppsCategory;
++    private boolean mDestroyed;
++
++    public P8OneMindWhitelistFragment() {
++        // Required public no-arg constructor for fragment inflation from preferences XML.
++    }
++
++    @Override
++    public int getMetricsCategory() {
++        return SettingsEnums.FUELGAUGE_POWER_USAGE_SUMMARY_V2;
++    }
++
++    @Override
++    protected int getPreferenceScreenResId() {
++        return R.xml.p8_one_mind_whitelist;
++    }
++
++    @Override
++    public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
++        super.onCreatePreferences(savedInstanceState, rootKey);
++        mAppsCategory = findPreference(KEY_APPS_CATEGORY);
++        showStatusMessage(R.string.p8_onemind_whitelist_loading);
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        loadAppsAsync();
++    }
++
++    @Override
++    public void onDestroy() {
++        mDestroyed = true;
++        mMainHandler.removeCallbacksAndMessages(null);
++        mExecutor.shutdownNow();
++        super.onDestroy();
++    }
++
++    private void loadAppsAsync() {
++        final Context context = getContext();
++        if (context == null || mAppsCategory == null || mDestroyed) {
++            return;
++        }
++        final Context appContext = context.getApplicationContext();
++        mExecutor.execute(() -> {
++            final Set<String> whitelisted = P8OneMindSettings.getWhitelist(appContext);
++            final PackageManager pm = appContext.getPackageManager();
++            final List<ApplicationInfo> installed = pm.getInstalledApplications(0);
++            final List<AppEntry> entries = new ArrayList<>();
++
++            for (ApplicationInfo info : installed) {
++                if (!isThirdPartyApp(info)) {
++                    continue;
++                }
++                final String pkg = info.packageName;
++                final CharSequence label = safeLoadLabel(pm, info);
++                final Drawable icon = safeLoadIcon(pm, info);
++                entries.add(new AppEntry(pkg, label, icon, whitelisted.contains(pkg)));
++            }
++
++            final Collator collator = Collator.getInstance();
++            entries.sort((a, b) -> {
++                if (a.whitelisted != b.whitelisted) {
++                    return a.whitelisted ? -1 : 1;
++                }
++                final int labelCmp = collator.compare(
++                        a.label.toString(), b.label.toString());
++                if (labelCmp != 0) {
++                    return labelCmp;
++                }
++                return a.packageName.compareTo(b.packageName);
++            });
++
++            mMainHandler.post(() -> {
++                if (mDestroyed || !isAdded() || mAppsCategory == null) {
++                    return;
++                }
++                mWhitelistedPackages.clear();
++                mWhitelistedPackages.addAll(whitelisted);
++                renderApps(entries);
++            });
++        });
++    }
++
++    private void renderApps(List<AppEntry> entries) {
++        final Context prefContext = getPrefContext();
++        if (prefContext == null || mAppsCategory == null) {
++            return;
++        }
++        mAppsCategory.removeAll();
++        if (entries.isEmpty()) {
++            showStatusMessage(R.string.p8_onemind_whitelist_no_apps);
++            return;
++        }
++
++        for (AppEntry entry : entries) {
++            final SwitchPreferenceCompat pref = new SwitchPreferenceCompat(prefContext);
++            pref.setKey("p8_wl_" + entry.packageName);
++            pref.setTitle(entry.label);
++            pref.setSummary(entry.packageName);
++            pref.setIcon(entry.icon);
++            pref.setPersistent(false);
++            pref.setChecked(entry.whitelisted);
++            pref.setOnPreferenceChangeListener((preference, newValue) -> {
++                final Context context = getContext();
++                if (context == null || !(newValue instanceof Boolean)) {
++                    return false;
++                }
++                final boolean checked = (Boolean) newValue;
++                final TreeSet<String> updated = new TreeSet<>(mWhitelistedPackages);
++                if (checked) {
++                    updated.add(entry.packageName);
++                } else {
++                    updated.remove(entry.packageName);
++                }
++                if (P8OneMindSettings.setWhitelist(context, updated)) {
++                    mWhitelistedPackages.clear();
++                    mWhitelistedPackages.addAll(updated);
++                    return true;
++                }
++                return false;
++            });
++            mAppsCategory.addPreference(pref);
++        }
++    }
++
++    private void showStatusMessage(int textResId) {
++        final Context prefContext = getPrefContext();
++        if (prefContext == null || mAppsCategory == null) {
++            return;
++        }
++        mAppsCategory.removeAll();
++        final Preference placeholder = new Preference(prefContext);
++        placeholder.setKey(KEY_STATUS_PLACEHOLDER);
++        placeholder.setTitle(textResId);
++        placeholder.setSelectable(false);
++        placeholder.setPersistent(false);
++        mAppsCategory.addPreference(placeholder);
++    }
++
++    private static boolean isThirdPartyApp(ApplicationInfo info) {
++        if (info.uid < Process.FIRST_APPLICATION_UID) {
++            return false;
++        }
++        return (info.flags & (ApplicationInfo.FLAG_SYSTEM
++                | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
++    }
++
++    private static CharSequence safeLoadLabel(PackageManager pm, ApplicationInfo info) {
++        try {
++            final CharSequence label = info.loadLabel(pm);
++            if (label != null && label.length() > 0) {
++                return label;
++            }
++        } catch (RuntimeException ignored) {
++            // Fall back to package name.
++        }
++        return info.packageName;
++    }
++
++    private static Drawable safeLoadIcon(PackageManager pm, ApplicationInfo info) {
++        try {
++            return info.loadIcon(pm);
++        } catch (RuntimeException ignored) {
++            return null;
++        }
++    }
++}
+-- 
+2.53.0
+

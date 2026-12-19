@@ -1,0 +1,877 @@
+From fa880cd3595489c5ec85141a19f3f2d48a43f853 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sun, 20 Dec 2026 04:41:53 +0800
+Subject: [PATCH] p8-build92: fix P8AppControlActivity allowlist sync, Doze/UID
+ mode, and async stop/icons
+
+Change-Id: I25fadc0c6b3c45f5081dce4c8d7e8b120b7a0d7c
+---
+ PermissionController/AndroidManifest.xml      |   1 +
+ .../values-zh-rCN/p8_appcontrol_strings.xml   |   1 +
+ .../res/values/p8_appcontrol_strings.xml      |   1 +
+ .../p8/P8AppControlActivity.java              | 557 ++++++++++++++----
+ 4 files changed, 445 insertions(+), 115 deletions(-)
+
+diff --git a/PermissionController/AndroidManifest.xml b/PermissionController/AndroidManifest.xml
+index 58ea85dba..4deae8ac4 100644
+--- a/PermissionController/AndroidManifest.xml
++++ b/PermissionController/AndroidManifest.xml
+@@ -55,6 +55,7 @@
+     <uses-permission android:name="android.permission.MANAGE_SENSOR_PRIVACY" />
+     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+     <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" />
++    <uses-permission android:name="android.permission.DEVICE_POWER" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+     <uses-permission android:name="android.permission.MANAGE_SAFETY_CENTER" />
+     <uses-permission android:name="android.permission.READ_SAFETY_CENTER_STATUS" />
+diff --git a/PermissionController/res/values-zh-rCN/p8_appcontrol_strings.xml b/PermissionController/res/values-zh-rCN/p8_appcontrol_strings.xml
+index 8fb82059c..87e609f7e 100644
+--- a/PermissionController/res/values-zh-rCN/p8_appcontrol_strings.xml
++++ b/PermissionController/res/values-zh-rCN/p8_appcontrol_strings.xml
+@@ -15,6 +15,7 @@
+     <string name="p8_appcontrol_system_app_not_managed">系统应用不受此类限制</string>
+     <string name="p8_appcontrol_action_stop">停止</string>
+     <string name="p8_appcontrol_stop_done">已停止 %1$s</string>
++    <string name="p8_appcontrol_stop_already_stopped">%1$s 已处于停止状态</string>
+     <string name="p8_appcontrol_stop_failed">停止应用失败</string>
+     <string name="p8_appcontrol_update_failed">保存设置失败</string>
+ </resources>
+diff --git a/PermissionController/res/values/p8_appcontrol_strings.xml b/PermissionController/res/values/p8_appcontrol_strings.xml
+index a3089444a..6dd2555bc 100644
+--- a/PermissionController/res/values/p8_appcontrol_strings.xml
++++ b/PermissionController/res/values/p8_appcontrol_strings.xml
+@@ -15,6 +15,7 @@
+     <string name="p8_appcontrol_system_app_not_managed">System apps are not subject to these restrictions</string>
+     <string name="p8_appcontrol_action_stop">Stop</string>
+     <string name="p8_appcontrol_stop_done">Stopped %1$s</string>
++    <string name="p8_appcontrol_stop_already_stopped">%1$s is already stopped</string>
+     <string name="p8_appcontrol_stop_failed">Failed to stop app</string>
+     <string name="p8_appcontrol_update_failed">Failed to save setting</string>
+ </resources>
+diff --git a/PermissionController/src/com/android/permissioncontroller/p8/P8AppControlActivity.java b/PermissionController/src/com/android/permissioncontroller/p8/P8AppControlActivity.java
+index 044c34be6..28861e546 100644
+--- a/PermissionController/src/com/android/permissioncontroller/p8/P8AppControlActivity.java
++++ b/PermissionController/src/com/android/permissioncontroller/p8/P8AppControlActivity.java
+@@ -2,14 +2,20 @@ package com.android.permissioncontroller.p8;
+ 
+ import android.app.ActivityManager;
+ import android.app.AppOpsManager;
++import android.content.ContentResolver;
+ import android.content.Intent;
+ import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageManager;
+ import android.content.res.Configuration;
++import android.database.ContentObserver;
+ import android.graphics.drawable.Drawable;
++import android.net.Uri;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.Looper;
++import android.os.PowerExemptionManager;
++import android.os.PowerManager;
+ import android.os.Process;
+ import android.os.UserHandle;
+ import android.provider.Settings;
+@@ -17,6 +23,7 @@ import android.text.Editable;
+ import android.text.TextUtils;
+ import android.text.TextWatcher;
+ import android.util.Log;
++import android.util.LruCache;
+ import android.view.LayoutInflater;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -35,7 +42,9 @@ import androidx.core.view.WindowInsetsControllerCompat;
+ import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+ 
++import com.android.modules.utils.build.SdkLevel;
+ import com.android.permissioncontroller.R;
++import com.android.permissioncontroller.permission.compat.AppOpsManagerCompat;
+ 
+ import com.google.android.material.appbar.MaterialToolbar;
+ import com.google.android.material.button.MaterialButton;
+@@ -43,6 +52,8 @@ import com.google.android.material.color.DynamicColors;
+ import com.google.android.material.materialswitch.MaterialSwitch;
+ import com.google.android.material.textfield.TextInputEditText;
+ 
++import java.lang.reflect.InvocationTargetException;
++import java.lang.reflect.Method;
+ import java.text.Collator;
+ import java.util.ArrayList;
+ import java.util.Collections;
+@@ -57,24 +68,40 @@ import java.util.concurrent.Executors;
+  * Framework-only management UI for Lenovo P8 background and startup policies.
+  *
+  * Autostart and chain-start whitelists live in Settings.Secure; background running permission
+- * is stored in the native AppOpsManager ops OP_RUN_IN_BACKGROUND and
+- * OP_RUN_ANY_IN_BACKGROUND. The activity is intentionally non-persistent and owns no
+- * background service.
++ * is stored in the native AppOpsManager ops OP_RUN_ANY_IN_BACKGROUND (authoritative for O+ apps)
++ * and OP_RUN_IN_BACKGROUND (for pre-O apps). The activity is intentionally non-persistent and
++ * owns no background service.
+  */
+ public class P8AppControlActivity extends AppCompatActivity {
+     private static final String TAG = "P8AppControl";
+     private static final String EXTRA_PACKAGE_NAME = "package_name";
+     private static final String KEY_AUTOSTART_ALLOWLIST = "p8_autostart_allowlist";
+     private static final String KEY_CHAINSTART_ALLOWLIST = "p8_chainstart_allowlist";
++    private static final int ICON_CACHE_MAX_ENTRIES = 64;
+ 
+     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
++    private final ExecutorService mIconExecutor = Executors.newSingleThreadExecutor();
+     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
++    private final LruCache<String, Drawable> mIconCache = new LruCache<>(ICON_CACHE_MAX_ENTRIES);
+     private final Set<String> mAutoStartAllowlist = new HashSet<>();
+     private final Set<String> mChainStartAllowlist = new HashSet<>();
+ 
++    private final ContentObserver mAllowlistObserver = new ContentObserver(mMainHandler) {
++        @Override
++        public void onChange(boolean selfChange, Uri uri) {
++            if (!isFinishing() && !isDestroyed()) {
++                loadAppsAndState();
++            }
++        }
++    };
++
+     private PackageManager mPackageManager;
+     private AppOpsManager mAppOpsManager;
+     private ActivityManager mActivityManager;
++    private PowerManager mPowerManager;
++    private Object mPowerExemptionManager;
++    private ContentResolver mSystemResolver;
++    private MaterialToolbar mToolbar;
+     private View mHeaderContainer;
+     private TextInputEditText mSearchInput;
+     private RecyclerView mRecyclerView;
+@@ -86,6 +113,10 @@ public class P8AppControlActivity extends AppCompatActivity {
+     private List<AppItem> mAllApps = new ArrayList<>();
+     private String mSinglePackage;
+     private boolean mLoaded;
++    private boolean mLoading;
++    private boolean mPendingReload;
++    private boolean mSkipNextResumeLoad;
++    private boolean mObserverRegistered;
+ 
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+@@ -97,10 +128,15 @@ public class P8AppControlActivity extends AppCompatActivity {
+         mPackageManager = getPackageManager();
+         mAppOpsManager = getSystemService(AppOpsManager.class);
+         mActivityManager = getSystemService(ActivityManager.class);
++        mPowerManager = getSystemService(PowerManager.class);
++        if (SdkLevel.isAtLeastS()) {
++            mPowerExemptionManager = getSystemService(PowerExemptionManager.class);
++        }
++        mSystemResolver = resolveSystemContentResolver();
+ 
+-        final MaterialToolbar toolbar = findViewById(R.id.p8_appcontrol_toolbar);
+-        toolbar.setNavigationContentDescription(R.string.p8_appcontrol_back);
+-        toolbar.setNavigationOnClickListener(v -> getOnBackPressedDispatcher().onBackPressed());
++        mToolbar = findViewById(R.id.p8_appcontrol_toolbar);
++        mToolbar.setNavigationContentDescription(R.string.p8_appcontrol_back);
++        mToolbar.setNavigationOnClickListener(v -> getOnBackPressedDispatcher().onBackPressed());
+ 
+         mHeaderContainer = findViewById(R.id.p8_appcontrol_header_container);
+         mSearchInput = findViewById(R.id.p8_appcontrol_search_input);
+@@ -113,38 +149,120 @@ public class P8AppControlActivity extends AppCompatActivity {
+         mAdapter = new AppAdapter();
+         mRecyclerView.setAdapter(mAdapter);
+ 
+-        if (getIntent() != null) {
+-            mSinglePackage = getIntent().getStringExtra(EXTRA_PACKAGE_NAME);
+-        }
+-        if (isSingleMode()) {
+-            mHeaderContainer.setVisibility(View.GONE);
+-        } else {
+-            mSearchInput.addTextChangedListener(new TextWatcher() {
+-                @Override
+-                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+-                }
++        mSearchInput.addTextChangedListener(new TextWatcher() {
++            @Override
++            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
++            }
+ 
+-                @Override
+-                public void onTextChanged(CharSequence s, int start, int before, int count) {
++            @Override
++            public void onTextChanged(CharSequence s, int start, int before, int count) {
++                if (!isSingleMode()) {
+                     applyFilter();
+                 }
++            }
+ 
+-                @Override
+-                public void afterTextChanged(Editable s) {
+-                }
+-            });
++            @Override
++            public void afterTextChanged(Editable s) {
++            }
++        });
++
++        if (getIntent() != null) {
++            mSinglePackage = getIntent().getStringExtra(EXTRA_PACKAGE_NAME);
+         }
++        mHeaderContainer.setVisibility(isSingleMode() ? View.GONE : View.VISIBLE);
++
++        mSkipNextResumeLoad = true;
++        showLoadingState();
++        loadAppsAndState();
++    }
+ 
++    @Override
++    protected void onNewIntent(Intent intent) {
++        super.onNewIntent(intent);
++        setIntent(intent);
++        final String nextPackage = intent != null ? intent.getStringExtra(EXTRA_PACKAGE_NAME) : null;
++        if (TextUtils.equals(mSinglePackage, nextPackage)) {
++            return;
++        }
++        mSinglePackage = nextPackage;
++        mHeaderContainer.setVisibility(isSingleMode() ? View.GONE : View.VISIBLE);
++        mToolbar.setSubtitle(null);
++        mLoaded = false;
+         showLoadingState();
+         loadAppsAndState();
+     }
+ 
++    @Override
++    protected void onStart() {
++        super.onStart();
++        registerAllowlistObserver();
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        if (mSkipNextResumeLoad) {
++            mSkipNextResumeLoad = false;
++            return;
++        }
++        loadAppsAndState();
++    }
++
++    @Override
++    protected void onStop() {
++        unregisterAllowlistObserver();
++        super.onStop();
++    }
++
+     @Override
+     protected void onDestroy() {
++        unregisterAllowlistObserver();
++        mIconCache.evictAll();
++        mMainHandler.removeCallbacksAndMessages(null);
++        mIconExecutor.shutdownNow();
+         mExecutor.shutdownNow();
+         super.onDestroy();
+     }
+ 
++    private ContentResolver resolveSystemContentResolver() {
++        try {
++            return createContextAsUser(UserHandle.SYSTEM, 0).getContentResolver();
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Falling back to default ContentResolver", e);
++            return getContentResolver();
++        }
++    }
++
++    private void registerAllowlistObserver() {
++        if (mObserverRegistered || mSystemResolver == null) {
++            return;
++        }
++        try {
++            mSystemResolver.registerContentObserver(
++                    Settings.Secure.getUriFor(KEY_AUTOSTART_ALLOWLIST),
++                    false, mAllowlistObserver);
++            mSystemResolver.registerContentObserver(
++                    Settings.Secure.getUriFor(KEY_CHAINSTART_ALLOWLIST),
++                    false, mAllowlistObserver);
++            mObserverRegistered = true;
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to register allowlist ContentObserver", e);
++        }
++    }
++
++    private void unregisterAllowlistObserver() {
++        if (!mObserverRegistered || mSystemResolver == null) {
++            return;
++        }
++        try {
++            mSystemResolver.unregisterContentObserver(mAllowlistObserver);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to unregister allowlist ContentObserver", e);
++        } finally {
++            mObserverRegistered = false;
++        }
++    }
++
+     private void setupSystemBars() {
+         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+         final View root = findViewById(R.id.p8_appcontrol_root);
+@@ -190,16 +308,22 @@ public class P8AppControlActivity extends AppCompatActivity {
+     }
+ 
+     private void loadAppsAndState() {
++        if (mLoading) {
++            mPendingReload = true;
++            return;
++        }
++        mLoading = true;
++        final String singlePkgSnapshot = mSinglePackage;
++        final boolean singleMode = !TextUtils.isEmpty(singlePkgSnapshot);
+         mExecutor.execute(() -> {
+             try {
+                 final Set<String> autoStart = readAllowlist(KEY_AUTOSTART_ALLOWLIST);
+                 final Set<String> chainStart = readAllowlist(KEY_CHAINSTART_ALLOWLIST);
+                 final List<ApplicationInfo> installed = mPackageManager.getInstalledApplications(0);
+-                final boolean singleMode = isSingleMode();
+                 final List<AppItem> items = new ArrayList<>();
+                 for (ApplicationInfo info : installed) {
+                     final String pkg = info.packageName;
+-                    if (singleMode && !mSinglePackage.equals(pkg)) {
++                    if (singleMode && !singlePkgSnapshot.equals(pkg)) {
+                         continue;
+                     }
+                     final boolean thirdParty = isThirdPartyApp(info);
+@@ -216,43 +340,65 @@ public class P8AppControlActivity extends AppCompatActivity {
+                     item.label = label != null ? label.toString() : pkg;
+                     item.autoStart = autoStart.contains(pkg);
+                     item.chainStart = chainStart.contains(pkg);
+-                    item.runInBackground = isBackgroundAllowed(item.uid, pkg);
++                    item.runInBackground = isBackgroundAllowed(info);
+                     items.add(item);
+                 }
+                 final Collator collator = Collator.getInstance();
+-                Collections.sort(items, (a, b) -> collator.compare(a.label, b.label));
++                Collections.sort(items, (a, b) -> {
++                    final int labelCmp = collator.compare(a.label, b.label);
++                    return labelCmp != 0 ? labelCmp : a.packageName.compareTo(b.packageName);
++                });
+ 
+                 mMainHandler.post(() -> {
++                    mLoading = false;
+                     if (isFinishing() || isDestroyed()) {
+                         return;
+                     }
+-                    mAutoStartAllowlist.clear();
+-                    mAutoStartAllowlist.addAll(autoStart);
+-                    mChainStartAllowlist.clear();
+-                    mChainStartAllowlist.addAll(chainStart);
+-                    mAllApps = items;
+-                    mLoaded = true;
+-                    applyFilter();
++                    if (TextUtils.equals(mSinglePackage, singlePkgSnapshot)) {
++                        mAutoStartAllowlist.clear();
++                        mAutoStartAllowlist.addAll(autoStart);
++                        mChainStartAllowlist.clear();
++                        mChainStartAllowlist.addAll(chainStart);
++                        mAllApps = items;
++                        mLoaded = true;
++                        applyFilter();
++                    }
++                    if (mPendingReload) {
++                        mPendingReload = false;
++                        loadAppsAndState();
++                    }
+                 });
+             } catch (RuntimeException e) {
+                 Log.e(TAG, "Failed to load apps", e);
+                 mMainHandler.post(() -> {
++                    mLoading = false;
+                     if (isFinishing() || isDestroyed()) {
+                         return;
+                     }
+-                    mAllApps = new ArrayList<>();
+-                    mLoaded = true;
+-                    showEmptyState(isSingleMode()
+-                            ? R.string.p8_appcontrol_single_app_missing
+-                            : R.string.p8_appcontrol_empty_list);
++                    if (TextUtils.equals(mSinglePackage, singlePkgSnapshot)) {
++                        mAllApps = new ArrayList<>();
++                        mLoaded = true;
++                        showEmptyState(singleMode
++                                ? R.string.p8_appcontrol_single_app_missing
++                                : R.string.p8_appcontrol_empty_list);
++                    }
++                    if (mPendingReload) {
++                        mPendingReload = false;
++                        loadAppsAndState();
++                    }
+                 });
+             }
+         });
+     }
+ 
+     private Set<String> readAllowlist(String key) {
+-        final String raw = Settings.Secure.getString(
+-                getContentResolver(), key);
++        String raw;
++        try {
++            raw = Settings.Secure.getString(mSystemResolver, key);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to read " + key + " for user system, falling back", e);
++            raw = Settings.Secure.getString(getContentResolver(), key);
++        }
+         return parseAllowlist(raw);
+     }
+ 
+@@ -278,14 +424,24 @@ public class P8AppControlActivity extends AppCompatActivity {
+                 | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
+     }
+ 
+-    private boolean isBackgroundAllowed(int uid, String packageName) {
+-        return isOpAllowed(AppOpsManager.OPSTR_RUN_IN_BACKGROUND, uid, packageName)
+-                && isOpAllowed(AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND, uid, packageName);
++    private static boolean isPreOApp(ApplicationInfo info) {
++        return info.targetSdkVersion < Build.VERSION_CODES.O;
++    }
++
++    private boolean isBackgroundAllowed(ApplicationInfo info) {
++        final boolean runAnyAllowed = isOpAllowed(
++                AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND, info.uid, info.packageName);
++        if (!isPreOApp(info)) {
++            return runAnyAllowed;
++        }
++        return runAnyAllowed && isOpAllowed(
++                AppOpsManager.OPSTR_RUN_IN_BACKGROUND, info.uid, info.packageName);
+     }
+ 
+     private boolean isOpAllowed(String op, int uid, String packageName) {
+         try {
+-            final int mode = mAppOpsManager.checkOpNoThrow(op, uid, packageName);
++            final int mode = AppOpsManagerCompat.checkOpRawNoThrow(
++                    mAppOpsManager, op, uid, packageName);
+             return mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT;
+         } catch (RuntimeException e) {
+             Log.w(TAG, "Failed to check op " + op + " for " + packageName, e);
+@@ -293,67 +449,98 @@ public class P8AppControlActivity extends AppCompatActivity {
+         }
+     }
+ 
+-    private boolean setBackgroundAllowed(AppItem item, boolean allowed) {
+-        final int oldIn;
++    private boolean setBackgroundAllowedInternal(ApplicationInfo info, boolean allowed) {
++        final int uid = info.uid;
++        final String packageName = info.packageName;
++        final boolean preO = isPreOApp(info);
+         final int oldAny;
++        final int oldIn;
+         try {
+-            oldIn = mAppOpsManager.checkOpNoThrow(
+-                    AppOpsManager.OPSTR_RUN_IN_BACKGROUND, item.uid, item.packageName);
+-            oldAny = mAppOpsManager.checkOpNoThrow(
+-                    AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND, item.uid, item.packageName);
++            oldAny = AppOpsManagerCompat.checkOpRawNoThrow(
++                    mAppOpsManager, AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND, uid, packageName);
++            oldIn = AppOpsManagerCompat.checkOpRawNoThrow(
++                    mAppOpsManager, AppOpsManager.OPSTR_RUN_IN_BACKGROUND, uid, packageName);
+         } catch (RuntimeException e) {
+-            Log.w(TAG, "Failed to read background modes for " + item.packageName, e);
+-            Toast.makeText(this, R.string.p8_appcontrol_update_failed, Toast.LENGTH_SHORT).show();
++            Log.w(TAG, "Failed to read background modes for " + packageName, e);
+             return false;
+         }
++
+         final int mode = allowed ? AppOpsManager.MODE_ALLOWED : AppOpsManager.MODE_IGNORED;
++        final boolean touchLegacy = preO || (allowed && oldIn == AppOpsManager.MODE_IGNORED);
+         try {
+-            mAppOpsManager.setMode(AppOpsManager.OPSTR_RUN_IN_BACKGROUND,
+-                    item.uid, item.packageName, mode);
+-            mAppOpsManager.setMode(AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND,
+-                    item.uid, item.packageName, mode);
++            if (allowed) {
++                // Reset UID-level blocks before writing package mode so they cannot override it.
++                mAppOpsManager.setUidMode(
++                        AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND, uid, AppOpsManager.MODE_DEFAULT);
++                if (touchLegacy) {
++                    mAppOpsManager.setUidMode(
++                            AppOpsManager.OPSTR_RUN_IN_BACKGROUND, uid, AppOpsManager.MODE_DEFAULT);
++                }
++            }
++            mAppOpsManager.setMode(
++                    AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND, uid, packageName, mode);
++            if (touchLegacy) {
++                mAppOpsManager.setMode(
++                        AppOpsManager.OPSTR_RUN_IN_BACKGROUND, uid, packageName, mode);
++            }
++            if (!allowed) {
++                removeFromDozeAllowlistIfNeeded(packageName);
++            }
+             return true;
+         } catch (RuntimeException e) {
+             try {
+-                mAppOpsManager.setMode(AppOpsManager.OPSTR_RUN_IN_BACKGROUND,
+-                        item.uid, item.packageName, oldIn);
+-                mAppOpsManager.setMode(AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND,
+-                        item.uid, item.packageName, oldAny);
++                mAppOpsManager.setMode(
++                        AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND, uid, packageName, oldAny);
++                if (touchLegacy) {
++                    mAppOpsManager.setMode(
++                            AppOpsManager.OPSTR_RUN_IN_BACKGROUND, uid, packageName, oldIn);
++                }
+             } catch (RuntimeException rollbackError) {
+-                Log.w(TAG, "Failed to roll back background modes for " + item.packageName,
++                Log.w(TAG, "Failed to roll back background modes for " + packageName,
+                         rollbackError);
+             }
+-            Log.w(TAG, "Failed to set background mode for " + item.packageName, e);
+-            Toast.makeText(this, R.string.p8_appcontrol_update_failed, Toast.LENGTH_SHORT).show();
++            Log.w(TAG, "Failed to set background mode for " + packageName, e);
+             return false;
+         }
+     }
+ 
+-    private boolean updateAllowlist(Set<String> allowlist, String key,
+-            String packageName, boolean allow) {
+-        final boolean wasPresent = allowlist.contains(packageName);
++    private void removeFromDozeAllowlistIfNeeded(String packageName) {
++        if (mPowerExemptionManager == null) {
++            return;
++        }
++        try {
++            if (mPowerManager != null && !mPowerManager.isIgnoringBatteryOptimizations(packageName)) {
++                return;
++            }
++            final Method removeMethod = mPowerExemptionManager.getClass()
++                    .getMethod("removeFromPermanentAllowList", String.class);
++            removeMethod.invoke(mPowerExemptionManager, packageName);
++        } catch (InvocationTargetException e) {
++            final Throwable cause = e.getCause();
++            Log.w(TAG, "Failed to remove " + packageName + " from Doze allowlist",
++                    cause != null ? cause : e);
++        } catch (ReflectiveOperationException | RuntimeException e) {
++            Log.w(TAG, "Failed to remove " + packageName + " from Doze allowlist", e);
++        }
++    }
++
++    private Set<String> updateAllowlistAtomic(String key, String packageName, boolean allow) {
++        final Set<String> fresh = readAllowlist(key);
+         if (allow) {
+-            allowlist.add(packageName);
++            fresh.add(packageName);
+         } else {
+-            allowlist.remove(packageName);
++            fresh.remove(packageName);
+         }
+-        final String value = joinAllowlist(allowlist);
++        final String value = joinAllowlist(fresh);
+         try {
+-            final boolean ok = Settings.Secure.putString(
+-                    getContentResolver(), key, value);
++            final boolean ok = Settings.Secure.putString(mSystemResolver, key, value);
+             if (!ok) {
+                 throw new IllegalStateException("Settings.Secure.putString returned false");
+             }
+-            return true;
++            return fresh;
+         } catch (RuntimeException e) {
+-            if (wasPresent) {
+-                allowlist.add(packageName);
+-            } else {
+-                allowlist.remove(packageName);
+-            }
+             Log.w(TAG, "Failed to update " + key + " for " + packageName, e);
+-            Toast.makeText(this, R.string.p8_appcontrol_update_failed, Toast.LENGTH_SHORT).show();
+-            return false;
++            return null;
+         }
+     }
+ 
+@@ -366,6 +553,22 @@ public class P8AppControlActivity extends AppCompatActivity {
+         return TextUtils.join(",", sorted);
+     }
+ 
++    private void showToast(int resId) {
++        mMainHandler.post(() -> {
++            if (!isFinishing() && !isDestroyed()) {
++                Toast.makeText(this, resId, Toast.LENGTH_SHORT).show();
++            }
++        });
++    }
++
++    private void showToast(String message) {
++        mMainHandler.post(() -> {
++            if (!isFinishing() && !isDestroyed()) {
++                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
++            }
++        });
++    }
++
+     private String getSearchQuery() {
+         if (mSearchInput == null || mSearchInput.getText() == null) {
+             return "";
+@@ -386,12 +589,15 @@ public class P8AppControlActivity extends AppCompatActivity {
+                 return;
+             }
+             if (filtered.isEmpty()) {
++                mToolbar.setSubtitle(mSinglePackage);
+                 showEmptyState(R.string.p8_appcontrol_single_app_missing);
+             } else {
++                mToolbar.setSubtitle(filtered.get(0).label);
+                 showListState();
+             }
+             return;
+         }
++        mToolbar.setSubtitle(null);
+         final String query = getSearchQuery();
+         final List<AppItem> filtered = new ArrayList<>();
+         for (AppItem item : mAllApps) {
+@@ -410,22 +616,95 @@ public class P8AppControlActivity extends AppCompatActivity {
+         }
+     }
+ 
+-    private void stopApp(AppItem item) {
++    private void stopAppAsync(AppItem item) {
++        if (!item.isThirdParty) {
++            return;
++        }
++        final String pkg = item.packageName;
++        final String label = item.label;
++        final int uid = item.uid;
++        mExecutor.execute(() -> {
++            try {
++                if (isPackageStopped(pkg) && !isProcessRunning(pkg, uid)) {
++                    showToast(getString(R.string.p8_appcontrol_stop_already_stopped, label));
++                    return;
++                }
++                mActivityManager.forceStopPackage(pkg);
++                showToast(getString(R.string.p8_appcontrol_stop_done, label));
++            } catch (RuntimeException e) {
++                Log.w(TAG, "Failed to force stop " + pkg, e);
++                showToast(R.string.p8_appcontrol_stop_failed);
++            }
++        });
++    }
++
++    private boolean isPackageStopped(String packageName) {
+         try {
+-            mActivityManager.forceStopPackage(item.packageName);
+-            Toast.makeText(this, getString(R.string.p8_appcontrol_stop_done, item.label),
+-                    Toast.LENGTH_SHORT).show();
++            final ApplicationInfo info = mPackageManager.getApplicationInfo(packageName, 0);
++            return (info.flags & ApplicationInfo.FLAG_STOPPED) != 0;
++        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
++            Log.w(TAG, "Failed to inspect stopped state for " + packageName, e);
++            return false;
++        }
++    }
++
++    private boolean isProcessRunning(String packageName, int uid) {
++        try {
++            final List<ActivityManager.RunningAppProcessInfo> procs =
++                    mActivityManager.getRunningAppProcesses();
++            if (procs == null) {
++                return false;
++            }
++            for (ActivityManager.RunningAppProcessInfo proc : procs) {
++                if (proc.uid == uid) {
++                    return true;
++                }
++                if (proc.pkgList != null) {
++                    for (String pkg : proc.pkgList) {
++                        if (packageName.equals(pkg)) {
++                            return true;
++                        }
++                    }
++                }
++            }
+         } catch (RuntimeException e) {
+-            Log.w(TAG, "Failed to force stop " + item.packageName, e);
+-            Toast.makeText(this, R.string.p8_appcontrol_stop_failed, Toast.LENGTH_SHORT).show();
++            Log.w(TAG, "Failed to check running processes for " + packageName, e);
+         }
++        return false;
+     }
+ 
+-    private void refreshHolder(AppViewHolder holder) {
+-        final int position = holder.getBindingAdapterPosition();
+-        if (position != RecyclerView.NO_POSITION) {
+-            mAdapter.notifyItemChanged(position);
++    private void loadIconAsync(ImageView target, AppItem item) {
++        final String pkg = item.packageName;
++        target.setTag(pkg);
++        final Drawable cached = mIconCache.get(pkg);
++        if (cached != null) {
++            target.setImageDrawable(cached);
++            return;
+         }
++        target.setImageDrawable(null);
++        final ApplicationInfo info = item.info;
++        mIconExecutor.execute(() -> {
++            Drawable icon = mIconCache.get(pkg);
++            if (icon == null) {
++                try {
++                    icon = info.loadIcon(mPackageManager);
++                    if (icon != null) {
++                        mIconCache.put(pkg, icon);
++                    }
++                } catch (RuntimeException e) {
++                    Log.w(TAG, "Failed to load icon for " + pkg, e);
++                }
++            }
++            final Drawable resolvedIcon = icon;
++            mMainHandler.post(() -> {
++                if (isFinishing() || isDestroyed()) {
++                    return;
++                }
++                if (pkg.equals(target.getTag())) {
++                    target.setImageDrawable(resolvedIcon);
++                }
++            });
++        });
+     }
+ 
+     private static final class AppItem {
+@@ -438,7 +717,6 @@ public class P8AppControlActivity extends AppCompatActivity {
+         boolean autoStart;
+         boolean chainStart;
+         boolean runInBackground;
+-        Drawable icon;
+     }
+ 
+     private final class AppViewHolder extends RecyclerView.ViewHolder {
+@@ -470,48 +748,85 @@ public class P8AppControlActivity extends AppCompatActivity {
+         }
+ 
+         void bind(AppItem item) {
+-            if (item.icon == null) {
+-                try {
+-                    item.icon = item.info.loadIcon(mPackageManager);
+-                } catch (RuntimeException e) {
+-                    Log.w(TAG, "Failed to load icon for " + item.packageName, e);
+-                }
+-            }
+-            icon.setImageDrawable(item.icon);
++            loadIconAsync(icon, item);
+             name.setText(item.label);
+             packageName.setText(item.packageName);
+             readonlyNotice.setVisibility(item.readOnly ? View.VISIBLE : View.GONE);
+ 
+             final boolean enabled = !item.readOnly;
++            stopButton.setVisibility(item.isThirdParty ? View.VISIBLE : View.GONE);
++            stopButton.setEnabled(item.isThirdParty);
++            stopButton.setOnClickListener(item.isThirdParty ? v -> stopAppAsync(item) : null);
+ 
+             bindSwitch(autoStart, rowAutoStart, item.autoStart, enabled, checked -> {
+                 final boolean previous = item.autoStart;
++                final String pkg = item.packageName;
+                 item.autoStart = checked;
+-                if (!updateAllowlist(mAutoStartAllowlist, KEY_AUTOSTART_ALLOWLIST,
+-                        item.packageName, checked)) {
+-                    item.autoStart = previous;
+-                    refreshHolder(AppViewHolder.this);
+-                }
++                mExecutor.execute(() -> {
++                    final Set<String> updated = updateAllowlistAtomic(
++                            KEY_AUTOSTART_ALLOWLIST, pkg, checked);
++                    mMainHandler.post(() -> {
++                        if (isFinishing() || isDestroyed()) {
++                            return;
++                        }
++                        if (updated != null) {
++                            mAutoStartAllowlist.clear();
++                            mAutoStartAllowlist.addAll(updated);
++                        } else {
++                            item.autoStart = previous;
++                            mAdapter.notifyItemForPackage(pkg);
++                            Toast.makeText(P8AppControlActivity.this,
++                                    R.string.p8_appcontrol_update_failed,
++                                    Toast.LENGTH_SHORT).show();
++                        }
++                    });
++                });
+             });
+             bindSwitch(chainStart, rowChainStart, item.chainStart, enabled, checked -> {
+                 final boolean previous = item.chainStart;
++                final String pkg = item.packageName;
+                 item.chainStart = checked;
+-                if (!updateAllowlist(mChainStartAllowlist, KEY_CHAINSTART_ALLOWLIST,
+-                        item.packageName, checked)) {
+-                    item.chainStart = previous;
+-                    refreshHolder(AppViewHolder.this);
+-                }
++                mExecutor.execute(() -> {
++                    final Set<String> updated = updateAllowlistAtomic(
++                            KEY_CHAINSTART_ALLOWLIST, pkg, checked);
++                    mMainHandler.post(() -> {
++                        if (isFinishing() || isDestroyed()) {
++                            return;
++                        }
++                        if (updated != null) {
++                            mChainStartAllowlist.clear();
++                            mChainStartAllowlist.addAll(updated);
++                        } else {
++                            item.chainStart = previous;
++                            mAdapter.notifyItemForPackage(pkg);
++                            Toast.makeText(P8AppControlActivity.this,
++                                    R.string.p8_appcontrol_update_failed,
++                                    Toast.LENGTH_SHORT).show();
++                        }
++                    });
++                });
+             });
+             bindSwitch(background, rowBackground, item.runInBackground, enabled, checked -> {
+                 final boolean previous = item.runInBackground;
++                final String pkg = item.packageName;
++                final ApplicationInfo info = item.info;
+                 item.runInBackground = checked;
+-                if (!setBackgroundAllowed(item, checked)) {
+-                    item.runInBackground = previous;
+-                    refreshHolder(AppViewHolder.this);
+-                }
++                mExecutor.execute(() -> {
++                    final boolean ok = setBackgroundAllowedInternal(info, checked);
++                    if (!ok) {
++                        mMainHandler.post(() -> {
++                            if (isFinishing() || isDestroyed()) {
++                                return;
++                            }
++                            item.runInBackground = previous;
++                            mAdapter.notifyItemForPackage(pkg);
++                            Toast.makeText(P8AppControlActivity.this,
++                                    R.string.p8_appcontrol_update_failed,
++                                    Toast.LENGTH_SHORT).show();
++                        });
++                    }
++                });
+             });
+-
+-            stopButton.setOnClickListener(v -> stopApp(item));
+         }
+ 
+         private void bindSwitch(MaterialSwitch view, View row, boolean checked,
+@@ -528,7 +843,10 @@ public class P8AppControlActivity extends AppCompatActivity {
+             });
+             view.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                 if (!enabled) {
+-                    refreshHolder(AppViewHolder.this);
++                    final int pos = getBindingAdapterPosition();
++                    if (pos != RecyclerView.NO_POSITION) {
++                        mAdapter.notifyItemChanged(pos);
++                    }
+                     return;
+                 }
+                 toggle.onChanged(isChecked);
+@@ -549,6 +867,15 @@ public class P8AppControlActivity extends AppCompatActivity {
+             notifyDataSetChanged();
+         }
+ 
++        void notifyItemForPackage(String packageName) {
++            for (int i = 0; i < mItems.size(); i++) {
++                if (packageName.equals(mItems.get(i).packageName)) {
++                    notifyItemChanged(i);
++                    return;
++                }
++            }
++        }
++
+         @NonNull
+         @Override
+         public AppViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+-- 
+2.53.0
+
