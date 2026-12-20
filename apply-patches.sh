@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply the 39 LineageOS 22.2 upstream repo patches (15 repos) required for Lenovo P8 (TB-8703F / TB-8703N).
+# Apply the LineageOS 22.2 upstream repo patches (15 repos) required for Lenovo P8 (TB-8703F / TB-8703N).
 # Usage: ./apply-patches.sh [/path/to/lineage-22.2-src] [--check]
 set -euo pipefail
 
@@ -49,6 +49,10 @@ is_patch_applied() {
   return 1
 }
 
+TOTAL_PATCHES=0
+APPLIED_PATCHES=0
+SKIPPED_PATCHES=0
+
 for entry in "${MAP[@]}"; do
   slug="${entry%%:*}"
   rel="${entry##*:}"
@@ -68,9 +72,11 @@ for entry in "${MAP[@]}"; do
 
   for p in "$SCRIPT_DIR/patches/$slug"/*.patch; do
     [ -f "$p" ] || continue
+    TOTAL_PATCHES=$((TOTAL_PATCHES + 1))
     echo "==> [$rel] $(basename "$p")"
     if is_patch_applied "$target" "$p"; then
       echo "    already applied, skipping"
+      SKIPPED_PATCHES=$((SKIPPED_PATCHES + 1))
       continue
     fi
     if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -78,6 +84,7 @@ for entry in "${MAP[@]}"; do
     else
       git -C "$target" am --3way "$p"
     fi
+    APPLIED_PATCHES=$((APPLIED_PATCHES + 1))
   done
 
   if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -85,4 +92,8 @@ for entry in "${MAP[@]}"; do
     TMP_INDEX=""
   fi
 done
-echo "All 15 upstream repos (39 patches) processed cleanly."
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  echo "All ${#MAP[@]} upstream repos ($TOTAL_PATCHES patches: $APPLIED_PATCHES applicable, $SKIPPED_PATCHES already present) checked cleanly."
+else
+  echo "All ${#MAP[@]} upstream repos ($TOTAL_PATCHES patches: $APPLIED_PATCHES applied, $SKIPPED_PATCHES already present) processed cleanly."
+fi

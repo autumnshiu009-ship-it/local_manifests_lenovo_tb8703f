@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
 # 编译 LineageOS 22.2 (Android 15) for TB-8703F
 # 用法：
-#   bash scripts/build.sh [jobs]
-#   BUILD_TARGET=bootimage P8_BUILD=70 bash scripts/build.sh 4
-#   BUILD_VARIANT=user P8_BUILD=73 bash scripts/build.sh 4
-#   默认 -j4、BUILD_TARGET=bacon、BUILD_VARIANT=userdebug；12GB 内存 + 19GB swap，soong 分析峰值约 6-8GB。
+#   SRC=/path/to/lineage-22.2 bash scripts/build.sh [jobs]
+#   BUILD_TARGET=bootimage P8_BUILD=93 bash scripts/build.sh 4
+#   BUILD_VARIANT=user P8_BUILD=93 bash scripts/build.sh 4
+#   默认 -j4、BUILD_TARGET=bacon、BUILD_VARIANT=userdebug；若未指定 SRC，
+#   优先使用当前目录（含 build/envsetup.sh 时），否则回退到 <repo>/src。
 # 注意：不要启用 -u。AOSP 的 build/envsetup.sh 在 set -u 下会因
-# 访问未定义的 ZSH_VERSION 等变量而中止（Ubuntu 26.04 + bash 5.3）。
+# 访问未定义的 ZSH_VERSION 等变量而中止（bash 5.3+）。
 set -eo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC="${SRC:-$PROJ/src}"
+if [ -z "${SRC:-}" ]; then
+    if [ -f "$PWD/build/envsetup.sh" ]; then
+        SRC="$PWD"
+    else
+        SRC="$PROJ/src"
+    fi
+fi
 JOBS="${1:-4}"
 BUILD_TARGET="${BUILD_TARGET:-bacon}"
 BUILD_VARIANT="${BUILD_VARIANT:-userdebug}"
 
 if [ ! -d "$SRC/build" ]; then
-    echo "错误：$SRC 不是 Android 源码树，先跑 repo sync" >&2
+    echo "错误：$SRC 不是 Android 源码树（请设置 SRC=/path/to/lineage-22.2 或在源码根目录运行）" >&2
     exit 1
 fi
 
@@ -35,9 +42,11 @@ if [ ! -x "$JAVA_HOME/bin/java" ]; then
     exit 1
 fi
 
-# $PROJ/bin 提供 python / python3 -> 源码树内预编译 Python 3 wrapper
-# （系统 Ubuntu 26.04 默认没有 /usr/bin/python）。
-export PATH="$JAVA_HOME/bin:$PROJ/bin:$HOME/.local/bin:$PATH"
+# 如有自定义工具目录（如 python wrapper），前置到 PATH
+export PATH="$JAVA_HOME/bin:$HOME/.local/bin:$PATH"
+if [ -d "$PROJ/bin" ]; then
+    export PATH="$PROJ/bin:$PATH"
+fi
 if [ -d "$SRC/prebuilts/build-tools/linux-x86/bin" ]; then
     export PATH="$SRC/prebuilts/build-tools/linux-x86/bin:$PATH"
 fi
@@ -53,11 +62,16 @@ else
     unset CCACHE_EXEC
 fi
 
-# 12GB 物理内存：限制 Go 工具（soong_build）的堆目标并让 GC 更积极。
-# 不加限制时 soong 解析峰值 10.4GB + swap 10GB 触发内核 oom-kill
-# （2026-12-02 11:05 实测），给系统留出余量。
-export GOMEMLIMIT="${GOMEMLIMIT:-7GiB}"
-export GOGC="${GOGC:-50}"
+# 低内存主机（<= 16 GiB RAM）默认限制 Go 工具（soong_build）堆上限以防 OOM；
+# 大内存主机保持默认，均可通过 GOMEMLIMIT / GOGC 显式覆盖。
+MEM_TOTAL_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+if [ "${MEM_TOTAL_KB:-0}" -gt 0 ] && [ "$MEM_TOTAL_KB" -le 16777216 ]; then
+    export GOMEMLIMIT="${GOMEMLIMIT:-7GiB}"
+    export GOGC="${GOGC:-50}"
+else
+    [ -n "${GOMEMLIMIT:-}" ] && export GOMEMLIMIT
+    [ -n "${GOGC:-}" ] && export GOGC
+fi
 
 cd "$SRC"
 

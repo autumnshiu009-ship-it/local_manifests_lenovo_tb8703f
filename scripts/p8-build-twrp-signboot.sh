@@ -15,10 +15,10 @@
 # sig_off of the *new* header and appends boot.sig there.
 #
 # Inputs (overridable via env):
-#   P8_TWRP_BASE     base signed TWRP image  (default logs/signed-twrp-67.img)
-#   P8_BOOT_SIG      stock boot.sig          (default ../tb8703f/backups/...)
+#   P8_TWRP_BASE     base signed TWRP image  (default <project>/twrp-base.img)
+#   P8_BOOT_SIG      stock boot.sig          (default <project>/boot.sig, or BOOT_SIG)
 #   P8_FIX_BOOT_SIGN /sbin helper source     (default scripts/fix_boot_sign.sh)
-#   P8_MAGISKBOOT    host magiskboot         (default tools/magiskboot-v31.1)
+#   P8_MAGISKBOOT    host magiskboot         (default magiskboot in PATH, or tools/magiskboot)
 #   P8_OUT_DIR       output directory        (default <project>/out)
 #   P8_TWRP_SIGNBOOT_OUT  explicit output path
 #
@@ -30,10 +30,16 @@
 set -euo pipefail
 
 PROJ=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-BASE=${P8_TWRP_BASE:-$PROJ/logs/signed-twrp-67.img}
-BOOT_SIG="${P8_BOOT_SIG:-${BOOT_SIG:-$PROJ/../tb8703f/backups/2026-12-02/boot.sig}}"
+BASE=${P8_TWRP_BASE:-$PROJ/twrp-base.img}
+BOOT_SIG="${P8_BOOT_SIG:-${BOOT_SIG:-$PROJ/boot.sig}}"
 FIX_SCRIPT=${P8_FIX_BOOT_SIGN:-$PROJ/scripts/fix_boot_sign.sh}
-MAGISKBOOT=${P8_MAGISKBOOT:-$PROJ/tools/magiskboot-v31.1}
+if [ -n "${P8_MAGISKBOOT:-}" ]; then
+    MAGISKBOOT="$P8_MAGISKBOOT"
+elif command -v magiskboot >/dev/null 2>&1; then
+    MAGISKBOOT="$(command -v magiskboot)"
+else
+    MAGISKBOOT="$PROJ/tools/magiskboot"
+fi
 OUT_DIR=${P8_OUT_DIR:-$PROJ/out}
 OUT=${P8_TWRP_SIGNBOOT_OUT:-$OUT_DIR/twrp-3.7.1_12-0-treble-signboot-signed.img}
 

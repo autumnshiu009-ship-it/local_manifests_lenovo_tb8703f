@@ -2,7 +2,8 @@
 
 联想 P8（`TB-8703F` APQ8053 Wi-Fi 版 / `TB-8703N` MSM8953 LTE 版，3 GB RAM / 16 GB eMMC，锁 Bootloader）的 **LineageOS 22.2（Android 15）** 完整可复现源码清单、上游补丁与构建/刷机/TWRP 补签脚本。
 
-基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build92）：
+基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build93）：
+- **低延迟串流全链路优化（build93）**：`ACodec::setLowLatency` 桥接旧高通 OMX 私有扩展 `OMX.QTI.index.param.video.LowLatency` 并补全 `media_codecs` `low-latency` 能力与 1920×1200 解码上限；内核 `vidc_3x` 在低延迟解码下锁定 `VIDC_TURBO` 频率与满 DDR 带宽投票；Prima Wi-Fi 关闭 `BMPS`/Early-Termination/RRM/FastRoam、修正 `gDataInactivityTimeout=255`，并提升 `VosTXThread`/`VosRXThread` 调度优先级与 BORE 豁免
 - **Android 15 后台冻结与内存压缩（build81/82）**：内核回移 cgroup v2 freezer 与 `BINDER_FREEZE`、`MADV_COLD`/`MADV_PAGEOUT` + `process_madvise`（`PTRACE_MODE_READ_FSCREDS` + `CAP_SYS_NICE` 权限语义）；设备树启用 Cached Apps Freezer、CachedAppOptimizer 压缩与 `per_app_memcg`，ZRAM 提升至 2048 MB 并调优 LMKD PSI 阈值与 ART 堆参数
 - **蓝牙音频 HAL 修复（build81）**：HIDL audio service 不再初始化 `/dev/vndbinder`（Android 15 共享 `ProcessState` 单例会劫持 `libbinder_ndk`），恢复 AIDL Bluetooth Audio Provider 注册与 A2DP（LDAC 96 kHz/32-bit 实测）
 - **原厂 Dolby DAP + P8Dolby 与音频/显示修复（build78/80）**：恢复原厂 P8 DAX3 20 段调音与 `-6 dB` 扬声器上限，内置常驻 `P8Dolby` 并挂入设置声音入口（build87 起界面重做为与 LineageOS 设置一致的 Material 3 风格：动态取色、卡片与整行开关、Material Slider 20 段均衡器与预设下拉）；耳机/扬声器共用 HPH 功放时保持耳机输出并加入 1.2 秒插孔断开去抖；`debug.sf.force_client_composition` 修复下拉通知栏分块闪烁
@@ -29,7 +30,7 @@
 | `vendor/lenovo/TB8703N` | [android_vendor_lenovo_TB8703N](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_TB8703N) |
 | `vendor/lenovo/msm8953-common` | [android_vendor_lenovo_msm8953-common](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_msm8953-common) |
 
-另有 39 个极简上游补丁（覆盖 15 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/lineage/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`packages/modules/Permission`、`system/libhidl`、`vendor/lineage`）。
+另有 40 个极简上游补丁（覆盖 15 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/lineage/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`packages/modules/Permission`、`system/libhidl`、`vendor/lineage`）。
 
 ---
 
@@ -45,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/autumnshiu009-ship-it/local_manifes
 repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 ```
 
-### 2. 应用 39 个上游补丁
+### 2. 应用 40 个上游补丁
 ```bash
 git clone https://github.com/autumnshiu009-ship-it/local_manifests_lenovo_tb8703f.git /tmp/p8-manifest
 /tmp/p8-manifest/apply-patches.sh "$PWD"
@@ -71,9 +72,14 @@ mka bacon -j4
 # 生成 boot-signed-<tag>.img（请指定你自己的 BOOT_SIG 路径）
 BOOT_SIG=/path/to/boot.sig ./scripts/p8-boot-artifacts.sh <tag> out/target/product/TB8703F/P8-8703-*.zip
 
-# TWRP 下安全分块校验刷机（首次刷机或跨签名需追加 --wipe-data）
+# TWRP 下安全分块校验刷机（Linux；首次刷机或跨签名需追加 --wipe-data）
 ./scripts/p8-flash.sh rom out/target/product/TB8703F/P8-8703-*.zip out/boot-signed-<tag>.img --reboot
 ```
+
+> Windows 用户可将 `scripts/一键刷机.bat` 与 `scripts/p8-flash-win.ps1` 与刷机包放在同一目录双击运行（支持自动检测并完成 832 MiB Treble `vendor` 分区扩容、分块推送、原厂 `boot.sig` 偏移校验与 SHA256 回读验证）。
+
+## 许可证
+本仓库内的脚本、清单与独立补丁采用 [Apache License 2.0](LICENSE) 发布；各上游项目补丁同时遵循其所属上游仓库原有许可证。
 
 ## 致谢
 - [LineageOS](https://github.com/LineageOS)

@@ -48,9 +48,15 @@ if [ -z "$BUILD" ]; then
 fi
 
 OUT_DIR=${P8_OUT_DIR:-$PROJ/out}
-BOOT_SIG="${P8_BOOT_SIG:-${BOOT_SIG:-$PROJ/../tb8703f/backups/2026-12-02/boot.sig}}"
+BOOT_SIG="${P8_BOOT_SIG:-${BOOT_SIG:-$PROJ/boot.sig}}"
 MAGISK_APK=${P8_MAGISK_APK:-$PROJ/src/device/lenovo/msm8953-common/prebuilts/apps/Magisk.apk}
-MAGISKBOOT=${P8_MAGISKBOOT:-$PROJ/tools/magiskboot-v31.1}
+if [ -n "${P8_MAGISKBOOT:-}" ]; then
+    MAGISKBOOT="$P8_MAGISKBOOT"
+elif command -v magiskboot >/dev/null 2>&1; then
+    MAGISKBOOT="$(command -v magiskboot)"
+else
+    MAGISKBOOT="$PROJ/tools/magiskboot"
+fi
 PATCH_CONFIG=${P8_PATCH_CONFIG:-$PROJ/docs/boot-patch.env}
 
 BOOT_SIG_SHA256=2168e5a60b042f4960e6058c52756678be29d5a1f74f49d3225cba7d6baf4a8b
@@ -185,7 +191,7 @@ log "boot.img: size=$BOOT_SIZE sha256=$BOOT_SHA header=v$HEADER_VERSION page=$PA
     || die "signed boot size $((BOOT_SIZE + 1320)) > boot partition max $BOOT_PARTITION_MAX_SIZE"
 
 # --- 2. stock boot.sig and no-root rescue image ---------------------------
-[ -f "$BOOT_SIG" ] || die "missing stock boot.sig: $BOOT_SIG"
+[ -f "$BOOT_SIG" ] || die "missing stock boot.sig: $BOOT_SIG (set BOOT_SIG=/path/to/boot.sig or place boot.sig at $PROJ/boot.sig)"
 [ "$(size "$BOOT_SIG")" -eq 1320 ] || die "boot.sig is not 1320 bytes"
 [ "$(sha256 "$BOOT_SIG")" = "$BOOT_SIG_SHA256" ] || die "boot.sig sha256 mismatch"
 
