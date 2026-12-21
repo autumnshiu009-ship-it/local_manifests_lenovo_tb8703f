@@ -256,11 +256,29 @@ function Detect-ReleaseFiles {
             Sort-Object Name | Select-Object -Last 1
     $sums = Join-Path $ScriptDir "sha256sums.txt"
 
+    $firehose = $null
+    $fhCandidates = @(
+        (Join-Path $ScriptDir "9008\prog_emmc_firehose_8953_ddr.mbn"),
+        (Join-Path $ScriptDir "prog_emmc_firehose_8953_ddr.mbn")
+    )
+    foreach ($cand in $fhCandidates) {
+        if (Test-Path -LiteralPath $cand) {
+            $firehose = $cand
+            break
+        }
+    }
+    if (-not $firehose) {
+        $fhAny = Get-ChildItem -LiteralPath $ScriptDir -Filter "*firehose*8953*.mbn" -File -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+        if ($fhAny) { $firehose = $fhAny.FullName }
+    }
+
     return [PSCustomObject]@{
-        OtaPath  = if ($ota)  { $ota.FullName }  else { $null }
-        BootPath = if ($boot) { $boot.FullName } else { $null }
-        TwrpPath = if ($twrp) { $twrp.FullName } else { $null }
-        SumsPath = if (Test-Path -LiteralPath $sums) { $sums } else { $null }
+        OtaPath      = if ($ota)  { $ota.FullName }  else { $null }
+        BootPath     = if ($boot) { $boot.FullName } else { $null }
+        TwrpPath     = if ($twrp) { $twrp.FullName } else { $null }
+        FirehosePath = $firehose
+        SumsPath     = if (Test-Path -LiteralPath $sums) { $sums } else { $null }
     }
 }
 
@@ -897,6 +915,238 @@ function Invoke-FlashSingleImage {
     }
 }
 
+function Find-Edl9008Port {
+    $ports = @()
+    try {
+        $devs = Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop | Where-Object {
+            ($_.Name -match '9008' -or $_.DeviceID -match 'VID_05C6&PID_9008') -and $_.Name -match '\(COM(\d+)\)'
+        }
+        foreach ($d in $devs) {
+            if ($d.Name -match '\(COM(\d+)\)') {
+                $ports += [PSCustomObject]@{
+                    ComPort = "COM$($Matches[1])"
+                    Name    = $d.Name
+                }
+            }
+        }
+    } catch {
+        $devs = Get-WmiObject Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
+            ($_.Name -match '9008' -or $_.DeviceID -match 'VID_05C6&PID_9008') -and $_.Name -match '\(COM(\d+)\)'
+        }
+        foreach ($d in $devs) {
+            if ($d.Name -match '\(COM(\d+)\)') {
+                $ports += [PSCustomObject]@{
+                    ComPort = "COM$($Matches[1])"
+                    Name    = $d.Name
+                }
+            }
+        }
+    }
+    return $ports
+}
+
+function Find-EdlTool {
+    $searchDirs = @(
+        (Join-Path $ScriptDir "tools\edl"),
+        (Join-Path $ScriptDir "9008"),
+        $ScriptDir,
+        "C:\Program Files (x86)\Qualcomm\QPST\bin",
+        "C:\Program Files\Qualcomm\QPST\bin",
+        "C:\XiaoMi\XiaoMiFlash\Source\ThirdParty\Qualcomm\fh_loader"
+    )
+
+    foreach ($dir in $searchDirs) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        $emmcdl = Join-Path $dir "emmcdl.exe"
+        if (Test-Path -LiteralPath $emmcdl) {
+            return [PSCustomObject]@{ Type = "emmcdl"; Emmcdl = $emmcdl }
+        }
+    }
+    $cmdEmmcdl = Get-Command emmcdl.exe -ErrorAction SilentlyContinue
+    if ($cmdEmmcdl) {
+        return [PSCustomObject]@{ Type = "emmcdl"; Emmcdl = $cmdEmmcdl.Source }
+    }
+
+    foreach ($dir in $searchDirs) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        $sahara = Join-Path $dir "QSaharaServer.exe"
+        $fh     = Join-Path $dir "fh_loader.exe"
+        if ((Test-Path -LiteralPath $sahara) -and (Test-Path -LiteralPath $fh)) {
+            return [PSCustomObject]@{ Type = "qpst"; Sahara = $sahara; FhLoader = $fh }
+        }
+    }
+    $cmdSahara = Get-Command QSaharaServer.exe -ErrorAction SilentlyContinue
+    $cmdFh     = Get-Command fh_loader.exe -ErrorAction SilentlyContinue
+    if ($cmdSahara -and $cmdFh) {
+        return [PSCustomObject]@{ Type = "qpst"; Sahara = $cmdSahara.Source; FhLoader = $cmdFh.Source }
+    }
+
+    return $null
+}
+
+function Parse-GptPartitionByName([string]$GptBinPath, [string]$TargetName) {
+    $bytes = [System.IO.File]::ReadAllBytes($GptBinPath)
+    if ($bytes.Length -lt 1024) {
+        throw "读取到的 GPT 数据过短（$($bytes.Length) 字节），无法解析分区表。"
+    }
+    $sig = [System.Text.Encoding]::ASCII.GetString($bytes, 512, 8)
+    if ($sig -ne "EFI PART") {
+        throw "未在 LBA 1 检测到有效的 EFI PART GPT 签名（实际: '$sig'），拒绝写入。"
+    }
+    $entryStartLba = [System.BitConverter]::ToUInt64($bytes, 512 + 72)
+    $numEntries    = [System.BitConverter]::ToUInt32($bytes, 512 + 80)
+    $entrySize     = [System.BitConverter]::ToUInt32($bytes, 512 + 84)
+    $entryBase     = [int]($entryStartLba * 512)
+
+    for ($i = 0; $i -lt $numEntries; $i++) {
+        $off = $entryBase + ($i * $entrySize)
+        if (($off + 128) -gt $bytes.Length) { break }
+        $firstLba = [System.BitConverter]::ToUInt64($bytes, $off + 32)
+        $lastLba  = [System.BitConverter]::ToUInt64($bytes, $off + 40)
+        if ($firstLba -eq 0 -and $lastLba -eq 0) { continue }
+        $rawName = [System.Text.Encoding]::Unicode.GetString($bytes, $off + 56, 72)
+        $nulIdx = $rawName.IndexOf([char]0)
+        $partName = if ($nulIdx -ge 0) { $rawName.Substring(0, $nulIdx) } else { $rawName }
+        if ($partName -eq $TargetName) {
+            return [PSCustomObject]@{
+                Name       = $partName
+                StartLba   = $firstLba
+                LastLba    = $lastLba
+                NumSectors = ($lastLba - $firstLba + 1)
+            }
+        }
+    }
+    return $null
+}
+
+function Invoke-EdlFlashTwrp($Files) {
+    if (-not $Files.TwrpPath) {
+        throw "当前目录未找到 TWRP 镜像（twrp-*.img）。"
+    }
+    if (-not $Files.FirehosePath) {
+        throw "未找到 9008 引导文件（9008\prog_emmc_firehose_8953_ddr.mbn）。"
+    }
+
+    Validate-SignedImage $Files.TwrpPath "twrp"
+    $twrpFi = Get-Item -LiteralPath $Files.TwrpPath
+
+    $tool = Find-EdlTool
+    if (-not $tool) {
+        Write-Warn "未检测到 9008 命令行刷写工具（emmcdl.exe 或 QSaharaServer.exe + fh_loader.exe）。"
+        Write-Host ""
+        Write-Host "如需在本脚本内直接 9008 刷入 TWRP，请任选以下一种方式：" -ForegroundColor Yellow
+        Write-Host "  1. 将 emmcdl.exe（或 QSaharaServer.exe + fh_loader.exe）放入本目录的 tools\edl\ 或 9008\ 文件夹；"
+        Write-Host "  2. 或在电脑安装 QPST 2.7.460+（默认目录 C:\Program Files (x86)\Qualcomm\QPST\bin\）。"
+        Write-Host ""
+        Write-Info "提示：本包已自带引导文件 $((Split-Path -Leaf $Files.FirehosePath))（位于 9008\ 目录），也可直接使用 QFIL / 中文 9008 工具按刷机教程写入 recovery 分区。"
+        return
+    }
+
+    Write-Info ("已检测到 9008 刷写工具: {0}" -f $tool.Type)
+    Write-Info ("引导文件: {0}" -f $Files.FirehosePath)
+    Write-Info ("目标 TWRP: {0} ({1} 字节)" -f (Split-Path -Leaf $Files.TwrpPath), $twrpFi.Length)
+    Write-Host ""
+    Write-Host "请让平板进入 9008 模式（完全关机 → 按住音量下键不放插上 USB 线），然后按回车检测端口..." -ForegroundColor Yellow
+    [void](Read-Host)
+
+    $ports = @(Find-Edl9008Port)
+    if ($ports.Count -eq 0) {
+        throw "未检测到 Qualcomm HS-USB QDLoader 9008 端口。请确认已安装高通 9008 驱动，且平板已按住音量下键插线进入 9008。"
+    }
+    $targetPort = $ports[0]
+    if ($ports.Count -gt 1) {
+        Write-Warn "检测到多个 9008 端口："
+        for ($i = 0; $i -lt $ports.Count; $i++) {
+            Write-Host ("  [{0}] {1} - {2}" -f ($i + 1), $ports[$i].ComPort, $ports[$i].Name)
+        }
+        $sel = (Read-Host "请输入要操作的序号 (1-$($ports.Count))").Trim()
+        $idx = 0
+        if (-not [int]::TryParse($sel, [ref]$idx) -or $idx -lt 1 -or $idx -gt $ports.Count) {
+            throw "无效选择。"
+        }
+        $targetPort = $ports[$idx - 1]
+    }
+
+    Write-Ok ("检测到 9008 设备: {0} ({1})" -f $targetPort.ComPort, $targetPort.Name)
+    Write-Warn "即将通过 9008 将配套 TWRP 写入 recovery 分区（不会清空数据）。"
+    $confirm = (Read-Host "确认写入请输入 YES 后回车").Trim()
+    if ($confirm -ne "YES") {
+        Write-Info "已取消 9008 写入。"
+        return
+    }
+
+    if ($tool.Type -eq "emmcdl") {
+        Write-Info "正在使用 emmcdl 写入 recovery 分区..."
+        & $tool.Emmcdl -p $targetPort.ComPort -f $Files.FirehosePath -b recovery $Files.TwrpPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "emmcdl 写入失败（退出码 $LASTEXITCODE）。若刚进入 9008 失败过一次，请长按电源或戳 Reset 孔重新进 9008 再试。"
+        }
+    } else {
+        $work = Get-HostWorkDir
+        $portArg = "\\.\$($targetPort.ComPort)"
+
+        Write-Info "步骤 1/3：通过 QSaharaServer 下发引导文件..."
+        & $tool.Sahara -p $portArg -s "13:$($Files.FirehosePath)"
+        if ($LASTEXITCODE -ne 0) {
+            throw "QSaharaServer 下发引导失败（退出码 $LASTEXITCODE）。请重新进 9008 后再试。"
+        }
+        Start-Sleep -Seconds 2
+
+        Write-Info "步骤 2/3：读取实机 GPT 分区表并定位 recovery 扇区..."
+        $readXml = Join-Path $work "read_gpt.xml"
+        $gptOut  = Join-Path $work "gpt_live.bin"
+        $readContent = @"
+<?xml version="1.0" ?>
+<data>
+  <read SECTOR_SIZE_IN_BYTES="512" filename="gpt_live.bin" num_partition_sectors="34" physical_partition_number="0" start_sector="0"/>
+</data>
+"@
+        [System.IO.File]::WriteAllText($readXml, $readContent, (New-Object System.Text.UTF8Encoding($false)))
+
+        Push-Location $work
+        try {
+            & $tool.FhLoader --port=$portArg --memoryname=emmc --sendxml=$readXml --noprompt --zlpawarehost=1
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $gptOut)) {
+                throw "fh_loader 读取实机 GPT 失败（退出码 $LASTEXITCODE）。"
+            }
+        } finally {
+            Pop-Location
+        }
+
+        $recPart = Parse-GptPartitionByName -GptBinPath $gptOut -TargetName "recovery"
+        if (-not $recPart) {
+            throw "未在实机 GPT 中找到 recovery 分区，已中止写入以保安全。"
+        }
+        $needSectors = [uint64][Math]::Ceiling($twrpFi.Length / 512.0)
+        if ($needSectors -gt $recPart.NumSectors) {
+            throw "TWRP 体积（$needSectors 扇区）超过 recovery 分区上限（$($recPart.NumSectors) 扇区），拒绝写入。"
+        }
+        Write-Ok ("已定位 recovery 分区: start_sector={0}, 总扇区={1}, 本次写入={2}" -f $recPart.StartLba, $recPart.NumSectors, $needSectors)
+
+        Write-Info "步骤 3/3：写入 TWRP 镜像到 recovery 分区..."
+        $progXml = Join-Path $work "program_recovery.xml"
+        $twrpDir = Split-Path -Parent $Files.TwrpPath
+        $twrpName = Split-Path -Leaf $Files.TwrpPath
+        $progContent = @"
+<?xml version="1.0" ?>
+<data>
+  <program SECTOR_SIZE_IN_BYTES="512" file_sector_offset="0" filename="$twrpName" label="recovery" num_partition_sectors="$needSectors" physical_partition_number="0" sparse="false" start_sector="$($recPart.StartLba)"/>
+</data>
+"@
+        [System.IO.File]::WriteAllText($progXml, $progContent, (New-Object System.Text.UTF8Encoding($false)))
+
+        & $tool.FhLoader --port=$portArg --memoryname=emmc --search_path=$twrpDir --sendxml=$progXml --noprompt --showpercentagecomplete --zlpawarehost=1
+        if ($LASTEXITCODE -ne 0) {
+            throw "fh_loader 写入 recovery 分区失败（退出码 $LASTEXITCODE）。"
+        }
+    }
+
+    Write-Host ""
+    Write-Ok "9008 写入配套 TWRP 成功！"
+    Write-Host "【关键下一步】请立刻拔掉 USB 线，按住「音量上键 + 电源键」直到出现联想 Logo 后松开电源键、继续按住音量上键，直接进入 TWRP！" -ForegroundColor Yellow
+    Write-Host "进入 TWRP 后重新插线，再打开本脚本选择 [2] 全新刷入（含自动扩容）即可。" -ForegroundColor Yellow
+}
+
 function Cleanup-Temp {
     if ($script:HostWorkDir -and (Test-Path -LiteralPath $script:HostWorkDir)) {
         Remove-Item -LiteralPath $script:HostWorkDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -923,18 +1173,20 @@ try {
     Write-Host ("  ROM 包 : {0}" -f ($(if ($files.OtaPath)  { Split-Path -Leaf $files.OtaPath }  else { "未找到" })))
     Write-Host ("  Boot   : {0}" -f ($(if ($files.BootPath) { Split-Path -Leaf $files.BootPath } else { "未找到" })))
     Write-Host ("  TWRP   : {0}" -f ($(if ($files.TwrpPath) { Split-Path -Leaf $files.TwrpPath } else { "未找到" })))
+    Write-Host ("  9008引导: {0}" -f ($(if ($files.FirehosePath) { Split-Path -Leaf $files.FirehosePath } else { "未找到" })))
     Write-Host ""
     Write-Host "请选择操作：" -ForegroundColor Yellow
-    Write-Host "  [1] 保留数据升级刷机（推荐：已扩容且同系列 build87-92 脏刷升级）"
+    Write-Host "  [1] 保留数据升级刷机（推荐：已扩容且同系列 build87-93 脏刷升级）"
     Write-Host "  [2] 全新刷入（支持未扩容机器一键自动切分 832 MiB vendor + 刷 ROM + Boot，清空数据）"
     Write-Host "  [3] 仅刷入签名 Boot（内核更新 / 救回 Boot）"
-    Write-Host "  [4] 仅刷入配套 Treble TWRP（首次刷机或旧 TWRP 先执行此项）"
+    Write-Host "  [4] 仅刷入配套 Treble TWRP（已有旧 TWRP 时升级 TWRP）"
     Write-Host "  [5] 仅执行 Treble 分区扩容（从原厂 p49 userdata 切出 832 MiB p50 vendor，自动备份 GPT）"
-    Write-Host "  [6] 仅校验本目录刷机包 SHA256（不连接平板）"
+    Write-Host "  [6] 9008 模式一键刷入配套 TWRP（实验功能：纯新机免 QFIL，需 9008 驱动 + emmcdl/QPST）"
+    Write-Host "  [7] 仅校验本目录刷机包 SHA256（不连接平板）"
     Write-Host "  [0] 退出"
     Write-Host ""
 
-    $choice = (Read-Host "请输入数字 (0-6)").Trim()
+    $choice = (Read-Host "请输入数字 (0-7)").Trim()
     switch ($choice) {
         "1" {
             Ensure-Adb
@@ -958,6 +1210,9 @@ try {
             [void](Invoke-TrebleRepartition)
         }
         "6" {
+            Invoke-EdlFlashTwrp -Files $files
+        }
+        "7" {
             Verify-Sha256Sums $files.SumsPath
             if ($files.OtaPath)  { Validate-OtaZip $files.OtaPath }
             if ($files.BootPath) { Validate-SignedImage $files.BootPath "boot" }

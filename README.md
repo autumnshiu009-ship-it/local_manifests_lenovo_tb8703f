@@ -2,7 +2,8 @@
 
 联想 P8（`TB-8703F` APQ8053 Wi-Fi 版 / `TB-8703N` MSM8953 LTE 版，3 GB RAM / 16 GB eMMC，锁 Bootloader）的 **LineageOS 22.2（Android 15）** 完整可复现源码清单、上游补丁与构建/刷机/TWRP 补签脚本。
 
-基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build93）：
+基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build94）：
+- **深度休眠修复与动态 Wi-Fi BMPS（build94）**：禁用 `PMI8950 v2.0` 失效的 `pmi8950_vadc`（`0x3100`）与 `chg-temp-adc` 温区，消除 `qpnp_vadc_suspend_noirq` 返回 `-EBUSY` 导致整机无法深度休眠的问题；Prima Wi-Fi 驱动将 BMPS 严格绑定到系统 `SETSUSPENDMODE 1/0`（亮屏/低延迟锁保持 Full Power ~1.1 ms，息屏自动启用 BMPS + DTIM 3 省电）
 - **低延迟串流全链路优化（build93）**：`ACodec::setLowLatency` 桥接旧高通 OMX 私有扩展 `OMX.QTI.index.param.video.LowLatency` 并补全 `media_codecs` `low-latency` 能力与 1920×1200 解码上限；内核 `vidc_3x` 在低延迟解码下锁定 `VIDC_TURBO` 频率与满 DDR 带宽投票；Prima Wi-Fi 关闭 `BMPS`/Early-Termination/RRM/FastRoam、修正 `gDataInactivityTimeout=255`，并提升 `VosTXThread`/`VosRXThread` 调度优先级与 BORE 豁免
 - **Android 15 后台冻结与内存压缩（build81/82）**：内核回移 cgroup v2 freezer 与 `BINDER_FREEZE`、`MADV_COLD`/`MADV_PAGEOUT` + `process_madvise`（`PTRACE_MODE_READ_FSCREDS` + `CAP_SYS_NICE` 权限语义）；设备树启用 Cached Apps Freezer、CachedAppOptimizer 压缩与 `per_app_memcg`，ZRAM 提升至 2048 MB 并调优 LMKD PSI 阈值与 ART 堆参数
 - **蓝牙音频 HAL 修复（build81）**：HIDL audio service 不再初始化 `/dev/vndbinder`（Android 15 共享 `ProcessState` 单例会劫持 `libbinder_ndk`），恢复 AIDL Bluetooth Audio Provider 注册与 A2DP（LDAC 96 kHz/32-bit 实测）
@@ -76,7 +77,7 @@ BOOT_SIG=/path/to/boot.sig ./scripts/p8-boot-artifacts.sh <tag> out/target/produ
 ./scripts/p8-flash.sh rom out/target/product/TB8703F/P8-8703-*.zip out/boot-signed-<tag>.img --reboot
 ```
 
-> Windows 用户可将 `scripts/一键刷机.bat` 与 `scripts/p8-flash-win.ps1` 与刷机包放在同一目录双击运行（支持自动检测并完成 832 MiB Treble `vendor` 分区扩容、分块推送、原厂 `boot.sig` 偏移校验与 SHA256 回读验证）。
+> Windows 用户可将 `scripts/一键刷机.bat` 与 `scripts/p8-flash-win.ps1` 与刷机包放在同一目录双击运行（支持自动检测并完成 832 MiB Treble `vendor` 分区扩容、分块推送、原厂 `boot.sig` 偏移校验、SHA256 回读验证，以及 9008 模式按实机 GPT 写入配套 TWRP）。
 
 ## 许可证
 本仓库内的脚本、清单与独立补丁采用 [Apache License 2.0](LICENSE) 发布；各上游项目补丁同时遵循其所属上游仓库原有许可证。
