@@ -1046,12 +1046,12 @@ function Invoke-EdlFlashTwrp($Files) {
     Write-Info ("引导文件: {0}" -f $Files.FirehosePath)
     Write-Info ("目标 TWRP: {0} ({1} 字节)" -f (Split-Path -Leaf $Files.TwrpPath), $twrpFi.Length)
     Write-Host ""
-    Write-Host "请让平板进入 9008 模式（完全关机 → 按住音量下键不放插上 USB 线），然后按回车检测端口..." -ForegroundColor Yellow
+    Write-Host "请让平板进入 9008 模式（完全关机 → 按住音量上键（音量+）不放插上 USB 线），然后按回车检测端口..." -ForegroundColor Yellow
     [void](Read-Host)
 
     $ports = @(Find-Edl9008Port)
     if ($ports.Count -eq 0) {
-        throw "未检测到 Qualcomm HS-USB QDLoader 9008 端口。请确认已安装高通 9008 驱动，且平板已按住音量下键插线进入 9008。"
+        throw "未检测到 Qualcomm HS-USB QDLoader 9008 端口。请确认已安装高通 9008 驱动，且平板已完全关机后按住音量上键（音量+）插线进入 9008（注意：音量下键进的是 Fastboot）。"
     }
     $targetPort = $ports[0]
     if ($ports.Count -gt 1) {
