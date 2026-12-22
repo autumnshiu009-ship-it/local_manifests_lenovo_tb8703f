@@ -79,7 +79,19 @@ BOOT_SIG=/path/to/boot.sig ./scripts/p8-boot-artifacts.sh <tag> out/target/produ
 ./scripts/p8-flash.sh rom out/target/product/TB8703F/P8-8703-*.zip out/boot-signed-<tag>.img --reboot
 ```
 
-> Windows 用户可将 `scripts/一键刷机.bat` 与 `scripts/p8-flash-win.ps1` 与刷机包放在同一目录双击运行（支持自动检测并完成 832 MiB Treble `vendor` 分区扩容、分块推送、原厂 `boot.sig` 偏移校验、SHA256 回读验证，以及 9008 模式按实机 GPT 写入配套 TWRP）。另有纯 9008 一键线刷脚本 `scripts/p8-flash-9008-win.ps1`（配套 9008 包使用时重命名为 `p8-flash-win.ps1` 与 `一键刷机.bat` 同目录：自动安装 WHQL 高通驱动、按实机 GPT 扩容 `vendor`、写入预格式化空白 ext4 `cache` 镜像并直刷 TWRP / `boot` / `vendor` / `system`）。
+> Windows 用户可将 `scripts/一键刷机.bat` 与 `scripts/p8-flash-win.ps1` 与刷机包放在同一目录双击运行（支持自动检测并完成 832 MiB Treble `vendor` 分区扩容、分块推送、原厂 `boot.sig` 偏移校验、SHA256 回读验证，以及 9008 模式按实机 GPT 写入配套 TWRP）。另有纯 9008 一键线刷脚本 `scripts/p8-flash-9008-win.ps1`（配套 9008 包使用时重命名为 `p8-flash-win.ps1` 与 `一键刷机.bat` 同目录：自动安装 WHQL 高通驱动、按实机 GPT 扩容 `vendor`、写入预格式化空白 ext4 `cache` 镜像并直刷 TWRP / `boot` / `vendor` / `system`，写入 `vendor` 后还会按识别出的芯片型号自动应用 `images/vendor-8703n-patch.img` 或 `vendor-8703f-patch.img`，将对应 GPU ZAP 固件部署到 `/vendor/firmware/` 并处理 APQ 版 telephony 配置；安装/替换驱动或关闭 USB 休眠后会暂停提示重新插线进入 9008，支持旧的小容量 `vendor` 自动扩展及 GPT 槽位扩展，Firehose 分块按 256 KiB 协商、底层 64 KiB 切片写入，无法自动识别芯片型号时会要求明确选择机型或安全中止）。
+
+## 9008 一键线刷实测结论（2026-12-23）
+
+最终版纯 9008 线刷包已在 **Lenovo TB-8703F（APQ8053 Wi-Fi 版）** 上完成真实硬件端到端验证（Windows 11 10.0.26300 + Windows PowerShell 5.1，9008 端口 `COM5`）：
+
+- 测试包 `P8-8703-LOS22.2-build96-线刷包-9008一键刷机.zip` SHA256：`fa614173a682f36a7a3b593aff99034028d0769a2b3f703997fb774a1b620633`
+- Sahara 自动识别 `HW_ID=0x000660E100000000` → TB-8703F，自动下发 8703F 引导（90 块 / 351,908 字节），`DONE_RESP status=0`
+- Firehose 配置成功：`MaxPayloadSize=262144` 字节、`SectorSize=512`，原机 GPT 已自动备份
+- `boot`、`recovery (TWRP)` 写入后硬件 SHA-256 校验一致；`vendor` 写入完成并自动部署 TB-8703F 的 GPU ZAP 固件布局补丁
+- `system`（2,236 MiB）写入 100%；`cache` 256 MiB 空白 ext4 写入并校验魔数 `0xEF53`；`misc` / `userdata` 引导头清空；刷后 GPT 与 `sbl1` 完整性校验通过并自动重启
+- **首次开机等待时间约 3 分钟**（实测自动重启后约 3 分钟 Windows 枚举到 `Lenovo TB-8703F` MTP 设备并进入 LineageOS 22.2 build96；慢的话建议按 5 分钟预留），成功进入系统，未卡 Lenovo Logo、未回退 TWRP
+- 说明：本次测试机原有 `vendor` 已为 832 MiB，未触发自动扩容分支；GPT 解析、旧小容量 `vendor` 扩展、槽位扩展到 128 及 1 MiB 对齐空隙等边界逻辑另行通过合成 GPT 测试验证
 
 ## 许可证
 本仓库内的脚本、清单与独立补丁采用 [Apache License 2.0](LICENSE) 发布；各上游项目补丁同时遵循其所属上游仓库原有许可证。

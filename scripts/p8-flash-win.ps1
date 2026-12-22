@@ -883,7 +883,7 @@ function Invoke-FlashRomFlow {
     Write-Ok "全部刷机步骤与校验均已成功！正在重启平板进入系统..."
     [void](Invoke-Adb -Arguments @("reboot") -TimeoutMs 15000)
     Write-Host ""
-    Write-Host "提示：首次开机约需 2-4 分钟；build95 已还原原厂杜比音效与扬声器音量曲线，享受满血音效！" -ForegroundColor Green
+    Write-Host "提示：首次开机实测约需 3 分钟（慢的话按 5 分钟预留）；build95 已还原原厂杜比音效与扬声器音量曲线，享受满血音效！" -ForegroundColor Green
 }
 
 function Invoke-FlashSingleImage {

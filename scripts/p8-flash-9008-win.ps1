@@ -10,7 +10,9 @@
        - 下发 prog_emmc_firehose_8953_ddr.mbn
        - 读取并备份原机 GPT 到本目录（未扩容时自动从 userdata 末尾安全切分 832 MiB vendor，p1-p48 零改动）
        - 校验 boot.sig 并写入 boot、recovery(TWRP) + 硬件 SHA256 校验
-       - 直刷 vendor.img、system.img
+       - 直刷 vendor.img、system.img（vendor 写入后按芯片自动追加对应机型的固件布局补丁：
+         把 GPU ZAP 固件放到 /vendor/firmware/，APQ 机型同步移除 telephony 配置，
+         效果等同卡刷包里的 move_files.sh）
        - 写入已预格式化的空白 ext4 cache 镜像（防止 Android 首次开机因 SELinux
          无权格式化 cache_block_device 而 mount_all 失败、自动重启回 TWRP）
        - 清空 misc / userdata 引导头，首次开机由系统自动格式化加密 data 分区
@@ -31,6 +33,10 @@ $VENDOR_MIN_SECTS  = [uint64]1703936   # 832 MiB
 $MIN_USERDATA_SECT = [uint64]8388608   # 4.0 GiB safety floor
 $CACHE_IMG_SECTS   = [uint64]524288    # 256 MiB cache (65536 x 4 KiB ext4 blocks)
 $CACHE_IMG_SHA256  = "34cf61d1a0d89fb9e4f465cd6ac6adaf6ea8d0afc964630b1c072332c5668076"
+$VENDOR_IMG_SHA256 = "5d90571d7f7a9f8713102c90b083e0ffd3904d3a43befebc2d738fe41f1316b2"
+$VENDOR_IMG_BLKS   = [uint32]212992   # 832 MiB / 4 KiB
+$VENDOR_PATCH_8703F_SHA256 = "f2a55980f4b80eacebd826909db63dd2833dbfd8b18c807f3e189388eb1d1d5d"
+$VENDOR_PATCH_8703N_SHA256 = "f71c192646288f2c623d95058bb522ae2baf701a52cfafbd6d663de09fbf0e46"
 
 function Write-Info([string]$Msg) { Write-Host "[P8-9008] $Msg" -ForegroundColor Cyan }
 function Write-Ok([string]$Msg)   { Write-Host "[P8-9008] $Msg" -ForegroundColor Green }
@@ -78,20 +84,38 @@ function Validate-SignedImg([string]$Path, [string]$Label) {
     Write-Ok "$Label 签名校验通过 ($(Split-Path -Leaf $Path))"
 }
 
-function Validate-SparseImg([string]$Path, [string]$Label) {
+function Validate-SparseImg([string]$Path, [string]$Label, [string]$ExpectedSha256 = "", [uint32]$ExpectedTotalBlks = 0) {
     if (-not (Test-Path -LiteralPath $Path)) { throw "缺少 $Label 镜像: $Path" }
+    if ($ExpectedSha256 -ne "") {
+        $sha = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($sha -ne $ExpectedSha256.ToLowerInvariant()) {
+            throw "$Label 镜像 SHA256 校验失败，拒绝刷入: $sha"
+        }
+    }
     $fs = [System.IO.File]::OpenRead($Path)
     try {
-        $hdr = New-Object byte[] 4
-        [void]$fs.Read($hdr, 0, 4)
-        $magicHex = [System.BitConverter]::ToString($hdr)
+        $hdr = New-Object byte[] 28
+        if ($fs.Read($hdr, 0, 28) -lt 28) {
+            throw "$Label 镜像文件过短: $(Split-Path -Leaf $Path)"
+        }
+        $magicHex = [System.BitConverter]::ToString($hdr, 0, 4)
         if ($magicHex -ne "3A-FF-26-ED") {
             throw "$Label 镜像魔数校验失败（非 Android 稀疏镜像）: $(Split-Path -Leaf $Path)"
+        }
+        if ($ExpectedTotalBlks -gt 0) {
+            $fileHdrSz = [System.BitConverter]::ToUInt16($hdr, 8)
+            $chunkHdrSz = [System.BitConverter]::ToUInt16($hdr, 10)
+            $blkSz = [System.BitConverter]::ToUInt32($hdr, 12)
+            $totalBlks = [System.BitConverter]::ToUInt32($hdr, 16)
+            $totalChunks = [System.BitConverter]::ToUInt32($hdr, 20)
+            if ($fileHdrSz -lt 28 -or $chunkHdrSz -lt 12 -or $blkSz -ne 4096 -or $totalBlks -ne $ExpectedTotalBlks -or $totalChunks -lt 1 -or $totalChunks -gt 4096) {
+                throw "$Label 镜像容量校验失败 (blk=$blkSz, total_blks=$totalBlks, chunks=$totalChunks)，应为 $ExpectedTotalBlks 个 4 KiB 块！"
+            }
         }
     } finally {
         $fs.Dispose()
     }
-    $mb = [Math]::Round((Get-Item -LiteralPath $Path).Length / 1MB, 1)
+    $mb = [Math]::Round((Get-Item -LiteralPath $Path).Length / 1MB, 2)
     Write-Ok "$Label 镜像就绪 ($(Split-Path -Leaf $Path), ${mb} MiB)"
 }
 
@@ -230,6 +254,41 @@ function Show-9008PortDiagnostics($st) {
     Write-Host ("  - 当前系统活动串口: {0}" -f $ap) -ForegroundColor DarkGray
 }
 
+function Wait-9008Reenter([string]$Reason) {
+    Write-Host ""
+    Write-Warn $Reason
+    Write-Host "请按以下步骤重新进入 9008 模式：" -ForegroundColor Yellow
+    Write-Host "  1. 拔掉连接电脑的 USB 数据线；"
+    Write-Host "  2. 长按平板电源键 10 秒彻底关机；"
+    Write-Host "  3. 按住【音量上键（音量+）】不放，插上连接电脑的 USB 数据线，保持黑屏进入 9008；"
+    Write-Host ""
+    [void](Read-Host "确认平板已重新进入 9008 后按回车继续")
+}
+
+function Wait-9008ComPorts([int]$TimeoutSeconds = 15) {
+    $st = Get-9008Status
+    for ($i = 0; $i -lt $TimeoutSeconds -and $st.ComPorts.Count -eq 0; $i++) {
+        Start-Sleep -Seconds 1
+        $st = Get-9008Status
+    }
+    return $st
+}
+
+function Select-9008TargetPort($st) {
+    if ($st.ComPorts.Count -eq 0) { return $null }
+    if ($st.ComPorts.Count -eq 1) { return $st.ComPorts[0] }
+    Write-Warn "检测到多个 9008 端口，请选择目标端口："
+    for ($i = 0; $i -lt $st.ComPorts.Count; $i++) {
+        Write-Host ("  [{0}] {1} - {2}" -f ($i + 1), $st.ComPorts[$i].ComPort, $st.ComPorts[$i].Name)
+    }
+    $sel = (Read-Host "请输入序号 (1-$($st.ComPorts.Count))").Trim()
+    $idx = 0
+    if (-not [int]::TryParse($sel, [ref]$idx) -or $idx -lt 1 -or $idx -gt $st.ComPorts.Count) {
+        throw "无效选择。"
+    }
+    return $st.ComPorts[$idx - 1]
+}
+
 function Ensure-9008DriverNoSuspend([string]$ServiceName, [string]$DeviceId) {
     if ($ServiceName -notmatch '^(RWUSBSER|qcusbser)$') { return $false }
     $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
@@ -244,23 +303,23 @@ function Ensure-9008DriverNoSuspend([string]$ServiceName, [string]$DeviceId) {
     if (($null -ne $pm -and [int]$pm -ne 0) -or ($null -ne $ss -and [int]$ss -ne 0)) {
         Write-Warn "检测到驱动 $ServiceName 开启了 2 秒 USB 自动休眠（会令联想 P8 9008 通道挂起），正在关闭驱动休眠..."
         $regEsc = $regPath.Replace("'", "''")
-        $devEsc = $DeviceId.Replace("'", "''")
         $elevScript = @"
-`$ErrorActionPreference = 'Continue'
+`$ErrorActionPreference = 'Stop'
 Set-ItemProperty -LiteralPath '$regEsc' -Name 'QCDriverPowerManagementEnabled' -Type DWord -Value 0 -Force
 Set-ItemProperty -LiteralPath '$regEsc' -Name 'QCDriverSelectiveSuspendIdleTime' -Type DWord -Value 0 -Force
-if ('$devEsc') {
-    & pnputil.exe /restart-device '$devEsc' | Out-Null
-}
 exit 0
 "@
         $b64 = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($elevScript))
-        $proc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $b64) -Verb RunAs -Wait -PassThru
-        if ($proc.ExitCode -eq 0) {
-            Write-Ok "已关闭 $ServiceName USB 自动休眠（后续刷机永久生效）"
-            Start-Sleep -Seconds 2
-            return $true
+        try {
+            $proc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $b64) -Verb RunAs -Wait -PassThru
+        } catch {
+            throw "无法获取管理员权限关闭 $ServiceName USB 自动休眠：$($_.Exception.Message)。请右键以管理员身份运行「一键刷机.bat」后重试。"
         }
+        if ($proc.ExitCode -ne 0) {
+            throw "关闭 $ServiceName USB 自动休眠失败（退出码 $($proc.ExitCode)）。请右键以管理员身份运行「一键刷机.bat」后重试。"
+        }
+        Write-Ok "已关闭 $ServiceName USB 自动休眠（注册表已写入，重新插线进入 9008 后生效）"
+        return $true
     }
     return $false
 }
@@ -280,6 +339,14 @@ function Install-Bundled9008Driver([string]$InfPath, [string]$ProblemDeviceId = 
 & pnputil.exe /add-driver `$inf /install | Out-Null
 `$rc = `$LASTEXITCODE
 if (`$rc -ne 0 -and `$rc -ne 259 -and `$rc -ne 3010) { exit `$rc }
+if (`$dev -and ([System.Environment]::OSVersion.Version.Build -ge 19041)) {
+    Start-Sleep -Milliseconds 800
+    & pnputil.exe /remove-device `$dev | Out-Null
+    Start-Sleep -Milliseconds 800
+    & pnputil.exe /scan-devices | Out-Null
+    Start-Sleep -Milliseconds 1200
+}
+# 必须在 remove/scan 重新枚举之后再写注册表，避免驱动服务配置被覆盖
 foreach (`$svc in @('RWUSBSER', 'qcusbser')) {
     `$rp = "HKLM:\SYSTEM\CurrentControlSet\Services\`$svc"
     if (Test-Path -LiteralPath `$rp) {
@@ -287,28 +354,21 @@ foreach (`$svc in @('RWUSBSER', 'qcusbser')) {
         Set-ItemProperty -LiteralPath `$rp -Name 'QCDriverSelectiveSuspendIdleTime' -Type DWord -Value 0 -Force
     }
 }
-if (`$dev) {
-    Start-Sleep -Milliseconds 800
-    & pnputil.exe /remove-device `$dev | Out-Null
-    Start-Sleep -Milliseconds 800
-    & pnputil.exe /scan-devices | Out-Null
-}
 exit 0
 "@
     $b64 = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($elevScript))
-    $proc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $b64) -Verb RunAs -Wait -PassThru
+    try {
+        $proc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $b64) -Verb RunAs -Wait -PassThru
+    } catch {
+        throw "无法获取管理员权限安装 9008 驱动：$($_.Exception.Message)。请右键以管理员身份运行「一键刷机.bat」后重试。"
+    }
     if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 259 -and $proc.ExitCode -ne 3010) {
         throw "9008 WHQL 驱动安装失败（退出码 $($proc.ExitCode)）。"
     }
-    Write-Ok "微软 WHQL 签名 9008 驱动安装完成（已自动禁用 USB 休眠），等待系统重新识别 COM 端口..."
-    for ($i = 0; $i -lt 15; $i++) {
-        Start-Sleep -Seconds 1
-        $st = Get-9008Status
-        if ($st.ComPorts.Count -gt 0) {
-            return $st
-        }
-    }
-    return (Get-9008Status)
+    Write-Ok "微软 WHQL 签名 9008 驱动安装完成（已关闭驱动 USB 自动休眠）"
+    Wait-9008Reenter "驱动安装/替换完成后必须重新插线进入 9008：既让新驱动和休眠设置生效，也重置平板侧一次性 Sahara 状态机。"
+    Write-Info "正在等待系统重新识别 9008 COM 端口..."
+    return (Wait-9008ComPorts 15)
 }
 
 $P8EdlCSharpSource = @'
@@ -363,6 +423,7 @@ namespace P8Edl
         private const uint WAIT_TIMEOUT = 0x00000102u;
         private const int ERROR_IO_PENDING = 997;
         private const int ERROR_OPERATION_ABORTED = 995;
+        private const int MaxWriteSliceBytes = 65536; // 切片写入，避免 rwusbser/USB3 下单次 1 MiB IRP 卡死
 
         // --- Sahara constants (from qdl/src/sahara.c & qdl.h) ---
         private const uint SAHARA_HELLO_CMD = 0x01u;
@@ -554,7 +615,7 @@ namespace P8Edl
             _rxBuf = new byte[65536];
             _rxHead = 0;
             _rxTail = 0;
-            MaxPayloadSizeToTarget = 1048576; // 1 MiB initial request (same as qdl qud.c)
+            MaxPayloadSizeToTarget = 262144; // 256 KiB initial request (conservative for rwusbser/QUD serial)
             SectorSize = 512;
         }
 
@@ -793,7 +854,12 @@ namespace P8Edl
                 {
                     throw new TimeoutException(string.Format("串口写入超时 ({0}/{1} 字节) [{2}]", sent, count, GetPortDiag()));
                 }
-                int n = OverlappedTransfer(buf, offset + sent, count - sent, rem, true);
+                int slice = count - sent;
+                if (slice > MaxWriteSliceBytes)
+                {
+                    slice = MaxWriteSliceBytes;
+                }
+                int n = OverlappedTransfer(buf, offset + sent, slice, rem, true);
                 if (n <= 0)
                 {
                     throw new TimeoutException(string.Format("串口写入超时 ({0}/{1} 字节) [{2}]", sent, count, GetPortDiag()));
@@ -1153,17 +1219,12 @@ namespace P8Edl
 
                     if (firstPacket && probedHello)
                     {
-                        // Fallback: check if Firehose silently ignored our binary HELLO_RESP
-                        Log("探测设备是否已在 Firehose 模式 (<nop/>)...");
-                        SendFirehoseXml("<?xml version=\"1.0\" encoding=\"UTF-8\" ?><data><nop /></data>");
-                        FirehoseResponse nopResp = TryReadFirehoseResponse(2000);
-                        if (nopResp != null)
-                        {
-                            Log("设备响应了 Firehose <nop/>，跳过 Sahara 引导下发。");
-                            return false;
-                        }
+                        // Never send Firehose XML while the target may still be in Sahara:
+                        // binary/XML mismatch can wedge the one-shot PBL state machine.
+                        // If the device was really in Firehose, its XML response to the
+                        // HELLO_RESP probe is already detected by ReadSaharaPacket() above.
                         throw new TimeoutException(string.Format(
-                            "9008 握手超时：设备既未响应 Sahara 也未响应 Firehose [{0}]。请长按电源键 10 秒彻底关机，再按住音量上键插线重新进入 9008！",
+                            "9008 握手超时：发送 Sahara 探测后 2 秒内未收到任何响应。为避免向可能仍处于 Sahara 状态的平板误发 Firehose 指令，已安全停止。请长按电源键 10 秒彻底关机，再按住音量上键插线重新进入 9008 后重试！[{0}]",
                             GetPortDiag()));
                     }
 
@@ -1714,7 +1775,7 @@ namespace P8Edl
                     int.TryParse(sVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out proposed) &&
                     proposed >= SectorSize)
                 {
-                    negotiated = Math.Min(proposed, 1048576);
+                    negotiated = Math.Min(proposed, 262144);
                     negotiated = (negotiated / SectorSize) * SectorSize;
                 }
                 else
@@ -1724,20 +1785,20 @@ namespace P8Edl
             }
             else
             {
-                // ACK: honor MaxPayloadSizeToTargetInBytesSupported if provided (capped at 1 MiB)
+                // ACK: honor MaxPayloadSizeToTargetInBytesSupported if provided (capped at 256 KiB)
                 int supported;
                 if (resp.Attributes.TryGetValue("MaxPayloadSizeToTargetInBytesSupported", out sVal) &&
                     int.TryParse(sVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out supported) &&
                     supported >= SectorSize)
                 {
-                    negotiated = Math.Min(supported, 1048576);
+                    negotiated = Math.Min(supported, 262144);
                     negotiated = (negotiated / SectorSize) * SectorSize;
                 }
                 else if (resp.Attributes.TryGetValue("MaxPayloadSizeToTargetInBytes", out sVal) &&
                          int.TryParse(sVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out supported) &&
                          supported >= SectorSize)
                 {
-                    negotiated = Math.Min(supported, 1048576);
+                    negotiated = Math.Min(supported, 262144);
                     negotiated = (negotiated / SectorSize) * SectorSize;
                 }
             }
@@ -2247,9 +2308,12 @@ namespace P8Edl
         // Safe live Treble GPT repartitioning in 9008 mode:
         // - Backs up original LBA 0..33 to backupPath before touching disk
         // - Leaves p1..p48 100% byte-for-byte untouched
-        // - If vendor (>= vendorMinSectors) already exists, returns false without writing GPT
+        // - If vendor (>= vendorMinSectors) already exists, returns without writing GPT
+        // - If an older/smaller vendor exists immediately after userdata, expands it
+        //   backwards into userdata instead of aborting
         // - Otherwise shrinks ONLY last partition userdata by vendorMinSectors (1 MiB aligned)
-        //   and appends vendor, writing both Primary GPT (LBA 1..33) and Backup GPT (altLba-32..altLba).
+        //   and appends vendor; expands GPT entry count to 128 when no free slot exists
+        // - Writes Primary GPT (LBA 1..33) and Backup GPT (altLba-32..altLba)
         public Dictionary<string, GptPartitionInfo> EnsureTrebleVendorGpt(string backupPath, ulong vendorMinSectors, ulong minUserdataSectors)
         {
             byte[] gpt = ReadSectors(0, 0ul, 34u, SectorSize);
@@ -2267,14 +2331,9 @@ namespace P8Edl
 
             Dictionary<string, GptPartitionInfo> parts = ParseGptBuffer(gpt);
             GptPartitionInfo existingVendor;
-            if (parts.TryGetValue("vendor", out existingVendor))
+            bool hasVendor = parts.TryGetValue("vendor", out existingVendor);
+            if (hasVendor && existingVendor.NumSectors >= vendorMinSectors)
             {
-                if (existingVendor.NumSectors < vendorMinSectors)
-                {
-                    throw new InvalidOperationException(string.Format(
-                        "检测到现有 vendor 分区容量不足 ({0} 扇区 < 所需 {1} 扇区)，已中止操作。",
-                        existingVendor.NumSectors, vendorMinSectors));
-                }
                 Log(string.Format("实机已完成 Treble 扩容 (vendor={0} MiB)，无需修改 GPT。",
                     (existingVendor.NumSectors * 512ul) / (1024ul * 1024ul)));
                 return parts;
@@ -2283,17 +2342,21 @@ namespace P8Edl
             uint headerSize = ReadLE32(gpt, 512 + 12);
             ulong myLba = ReadLE64(gpt, 512 + 24);
             ulong altLba = ReadLE64(gpt, 512 + 32);
+            ulong firstUsable = ReadLE64(gpt, 512 + 40);
             ulong lastUsable = ReadLE64(gpt, 512 + 48);
             ulong partEntryLba = ReadLE64(gpt, 512 + 72);
             uint numEntries = ReadLE32(gpt, 512 + 80);
             uint entrySize = ReadLE32(gpt, 512 + 84);
 
+            // The primary/backup table area is the standard 32 sectors (LBA 2..33 and
+            // altLba-32..altLba-1), matching Qualcomm's stock GPT layout on P8.
             if (headerSize < 92u || headerSize > 512u || myLba != 1ul || altLba <= 100ul ||
-                partEntryLba != 2ul || entrySize != 128u || numEntries < 50u || numEntries > 128u)
+                firstUsable < 34ul || partEntryLba != 2ul || entrySize != 128u ||
+                numEntries == 0u || numEntries > 128u || lastUsable >= altLba - 32ul)
             {
                 throw new InvalidDataException(string.Format(
-                    "GPT 参数不符合安全扩容前提 (hsz={0}, my={1}, alt={2}, entLba={3}, num={4}, entSz={5})",
-                    headerSize, myLba, altLba, partEntryLba, numEntries, entrySize));
+                    "GPT 参数不符合安全扩容前提 (hsz={0}, my={1}, alt={2}, first={3}, last={4}, entLba={5}, num={6}, entSz={7})",
+                    headerSize, myLba, altLba, firstUsable, lastUsable, partEntryLba, numEntries, entrySize));
             }
 
             GptPartitionInfo userdata;
@@ -2309,39 +2372,13 @@ namespace P8Edl
                     userdata.LastLba, lastUsable));
             }
 
-            // Safety: verify userdata is the very last partition on eMMC
-            foreach (KeyValuePair<string, GptPartitionInfo> kv in parts)
-            {
-                if (!string.Equals(kv.Key, "userdata", StringComparison.Ordinal) && kv.Value.LastLba >= userdata.StartLba)
-                {
-                    throw new InvalidOperationException(string.Format(
-                        "分区 '{0}' 位于 userdata 之后或重叠 (last={1}, userdata.start={2})，拒绝自动扩容！",
-                        kv.Key, kv.Value.LastLba, userdata.StartLba));
-                }
-            }
-
-            if (userdata.NumSectors < vendorMinSectors + minUserdataSectors)
-            {
-                throw new InvalidOperationException(string.Format(
-                    "userdata 剩余空间不足以安全切分 832 MiB vendor (当前 {0} 扇区)。", userdata.NumSectors));
-            }
-
-            ulong vendorLast = userdata.LastLba;
-            ulong vendorStart = ((vendorLast - vendorMinSectors + 1ul) / 2048ul) * 2048ul;
-            ulong newUserdataLast = vendorStart - 1ul;
-            ulong newUserdataSectors = newUserdataLast - userdata.StartLba + 1ul;
-            ulong actualVendorSectors = vendorLast - vendorStart + 1ul;
-
-            if (newUserdataLast <= userdata.StartLba || newUserdataSectors < minUserdataSectors || actualVendorSectors < vendorMinSectors)
-            {
-                throw new InvalidOperationException("计算的 vendor / userdata 扇区边界校验失败，已中止！");
-            }
-
-            // Modify entry array in place (LBA 2..33 = 32 sectors = 16384 bytes)
+            // Copy the full 32-sector entry area (LBA 2..33); only the first numEntries
+            // slots participate in the original GPT entry CRC.
             byte[] entryArea = new byte[32 * 512];
             Buffer.BlockCopy(gpt, 1024, entryArea, 0, entryArea.Length);
 
             int userdataIdx = -1;
+            int vendorIdx = -1;
             int freeIdx = -1;
             for (uint i = 0; i < numEntries; i++)
             {
@@ -2370,33 +2407,162 @@ namespace P8Edl
                 {
                     userdataIdx = (int)i;
                 }
+                else if (string.Equals(name, "vendor", StringComparison.Ordinal))
+                {
+                    vendorIdx = (int)i;
+                }
             }
 
-            if (userdataIdx < 0 || freeIdx < 0)
+            if (userdataIdx < 0)
             {
-                throw new InvalidOperationException("GPT 表中没有可用的空闲分区槽位或找不到 userdata 槽位。");
+                throw new InvalidOperationException("GPT 表中找不到 userdata 槽位。");
             }
 
-            // 1) Shrink userdata LastLBA only
-            WriteLE64(entryArea, userdataIdx * 128 + 40, newUserdataLast);
+            uint finalNumEntries = numEntries;
+            ulong vendorStart;
+            ulong vendorLast;
+            ulong newUserdataLast;
 
-            // 2) Populate new vendor entry (Linux filesystem GUID 0FC63DAF-8483-4772-8E79-3D69D8477DE4)
-            int vOff = freeIdx * 128;
-            Array.Clear(entryArea, vOff, 128);
-            byte[] linuxFsGuid = new byte[] {
-                0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47,
-                0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4
-            };
-            byte[] uniqGuid = Guid.NewGuid().ToByteArray();
-            Buffer.BlockCopy(linuxFsGuid, 0, entryArea, vOff, 16);
-            Buffer.BlockCopy(uniqGuid, 0, entryArea, vOff + 16, 16);
-            WriteLE64(entryArea, vOff + 32, vendorStart);
-            WriteLE64(entryArea, vOff + 40, vendorLast);
-            WriteLE64(entryArea, vOff + 48, 0ul);
-            byte[] nameBytes = Encoding.Unicode.GetBytes("vendor");
-            Buffer.BlockCopy(nameBytes, 0, entryArea, vOff + 56, nameBytes.Length);
+            if (hasVendor)
+            {
+                // Older community Treble packages may have created a 512/640/768 MiB
+                // vendor partition after userdata (optionally separated by a 1 MiB
+                // alignment gap). Expand it backwards into the gap/userdata tail.
+                if (vendorIdx < 0)
+                {
+                    throw new InvalidOperationException("GPT 中检测到 vendor 分区但找不到其表项槽位。");
+                }
+                if (existingVendor.StartLba <= userdata.LastLba)
+                {
+                    throw new InvalidOperationException(string.Format(
+                        "检测到现有 vendor 分区容量不足 ({0} 扇区 < 所需 {1} 扇区)，且 vendor (start={2}) 位于 userdata (last={3}) 之前或与其重叠，无法安全自动扩展，已中止。",
+                        existingVendor.NumSectors, vendorMinSectors, existingVendor.StartLba, userdata.LastLba));
+                }
+                if (existingVendor.LastLba > lastUsable || existingVendor.LastLba + 1ul < vendorMinSectors)
+                {
+                    throw new InvalidOperationException(string.Format(
+                        "现有 vendor 分区位置异常 (LBA {0}..{1})，无法安全自动扩展，已中止。",
+                        existingVendor.StartLba, existingVendor.LastLba));
+                }
 
-            uint entriesCrc = ComputeCrc32(entryArea, 0, (int)(numEntries * entrySize));
+                vendorLast = existingVendor.LastLba;
+                vendorStart = ((vendorLast + 1ul - vendorMinSectors) / 2048ul) * 2048ul;
+                if (vendorStart <= userdata.StartLba || vendorStart >= existingVendor.StartLba)
+                {
+                    throw new InvalidOperationException(string.Format(
+                        "现有 vendor 扩展边界异常 (vendorStart={0}, 旧 start={1}, userdata start={2})，已中止。",
+                        vendorStart, existingVendor.StartLba, userdata.StartLba));
+                }
+                if (vendorStart > userdata.LastLba)
+                {
+                    // Only consumes the alignment gap after userdata; do not enlarge userdata backwards into it.
+                    newUserdataLast = userdata.LastLba;
+                }
+                else
+                {
+                    newUserdataLast = vendorStart - 1ul;
+                }
+
+                // Ensure no other partition occupies the region taken from userdata / alignment gap.
+                foreach (KeyValuePair<string, GptPartitionInfo> kv in parts)
+                {
+                    if (string.Equals(kv.Key, "userdata", StringComparison.Ordinal) ||
+                        string.Equals(kv.Key, "vendor", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    if (kv.Value.LastLba >= vendorStart && kv.Value.StartLba <= vendorLast)
+                    {
+                        throw new InvalidOperationException(string.Format(
+                            "分区 '{0}' (LBA {1}..{2}) 与待扩展 vendor 区域 (LBA {3}..{4}) 重叠，拒绝自动扩容！",
+                            kv.Key, kv.Value.StartLba, kv.Value.LastLba, vendorStart, vendorLast));
+                    }
+                }
+
+                ulong newUserdataSectors = newUserdataLast - userdata.StartLba + 1ul;
+                ulong actualVendorSectors = vendorLast - vendorStart + 1ul;
+                if (newUserdataSectors < minUserdataSectors || actualVendorSectors < vendorMinSectors)
+                {
+                    throw new InvalidOperationException(string.Format(
+                        "现有 vendor 扩展后空间不足 (userdata={0} 扇区, vendor={1} 扇区)，已中止。",
+                        newUserdataSectors, actualVendorSectors));
+                }
+
+                WriteLE64(entryArea, userdataIdx * 128 + 40, newUserdataLast);
+                WriteLE64(entryArea, vendorIdx * 128 + 32, vendorStart);
+
+                Log(string.Format("检测到旧 vendor 分区仅 {0} MiB，自动从 userdata 尾部向前扩展至 {1} MiB (LBA {2}..{3})...",
+                    (existingVendor.NumSectors * 512ul) / (1024ul * 1024ul),
+                    (actualVendorSectors * 512ul) / (1024ul * 1024ul),
+                    vendorStart, vendorLast));
+            }
+            else
+            {
+                // Safety: verify userdata is the very last partition on eMMC
+                foreach (KeyValuePair<string, GptPartitionInfo> kv in parts)
+                {
+                    if (!string.Equals(kv.Key, "userdata", StringComparison.Ordinal) && kv.Value.LastLba >= userdata.StartLba)
+                    {
+                        throw new InvalidOperationException(string.Format(
+                            "分区 '{0}' 位于 userdata 之后或重叠 (last={1}, userdata.start={2})，拒绝自动扩容！",
+                            kv.Key, kv.Value.LastLba, userdata.StartLba));
+                    }
+                }
+
+                if (userdata.NumSectors < vendorMinSectors + minUserdataSectors)
+                {
+                    throw new InvalidOperationException(string.Format(
+                        "userdata 剩余空间不足以安全切分 832 MiB vendor (当前 {0} 扇区)。", userdata.NumSectors));
+                }
+
+                vendorLast = userdata.LastLba;
+                vendorStart = ((vendorLast - vendorMinSectors + 1ul) / 2048ul) * 2048ul;
+                newUserdataLast = vendorStart - 1ul;
+                ulong newUserdataSectors = newUserdataLast - userdata.StartLba + 1ul;
+                ulong actualVendorSectors = vendorLast - vendorStart + 1ul;
+
+                if (newUserdataLast <= userdata.StartLba || newUserdataSectors < minUserdataSectors || actualVendorSectors < vendorMinSectors)
+                {
+                    throw new InvalidOperationException("计算的 vendor / userdata 扇区边界校验失败，已中止！");
+                }
+
+                if (freeIdx < 0)
+                {
+                    if (numEntries >= 128u)
+                    {
+                        throw new InvalidOperationException("GPT 表中没有可用的空闲分区槽位，且表项数已达 128 上限。");
+                    }
+                    finalNumEntries = 128u;
+                    int oldBytes = (int)(numEntries * entrySize);
+                    Array.Clear(entryArea, oldBytes, entryArea.Length - oldBytes);
+                    freeIdx = (int)numEntries;
+                    Log(string.Format("GPT 表项数由 {0} 扩展到 128，以容纳新的 vendor 分区槽位...", numEntries));
+                }
+
+                // 1) Shrink userdata LastLBA only
+                WriteLE64(entryArea, userdataIdx * 128 + 40, newUserdataLast);
+
+                // 2) Populate new vendor entry (Linux filesystem GUID 0FC63DAF-8483-4772-8E79-3D69D8477DE4)
+                int vOff = freeIdx * 128;
+                Array.Clear(entryArea, vOff, 128);
+                byte[] linuxFsGuid = new byte[] {
+                    0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47,
+                    0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4
+                };
+                byte[] uniqGuid = Guid.NewGuid().ToByteArray();
+                Buffer.BlockCopy(linuxFsGuid, 0, entryArea, vOff, 16);
+                Buffer.BlockCopy(uniqGuid, 0, entryArea, vOff + 16, 16);
+                WriteLE64(entryArea, vOff + 32, vendorStart);
+                WriteLE64(entryArea, vOff + 40, vendorLast);
+                WriteLE64(entryArea, vOff + 48, 0ul);
+                byte[] nameBytes = Encoding.Unicode.GetBytes("vendor");
+                Buffer.BlockCopy(nameBytes, 0, entryArea, vOff + 56, nameBytes.Length);
+
+                Log(string.Format("自动安全扩容: 从 userdata 末尾切出 {0} MiB vendor (LBA {1}..{2})，原厂 p1-p48 保持不变...",
+                    (actualVendorSectors * 512ul) / (1024ul * 1024ul), vendorStart, vendorLast));
+            }
+
+            uint entriesCrc = ComputeCrc32(entryArea, 0, (int)(finalNumEntries * entrySize));
 
             // 3) Build Primary GPT (LBA 1..33: 1 header sector + 32 entry sectors)
             byte[] primaryHdr = new byte[512];
@@ -2404,6 +2570,7 @@ namespace P8Edl
             WriteLE64(primaryHdr, 24, 1ul);
             WriteLE64(primaryHdr, 32, altLba);
             WriteLE64(primaryHdr, 72, 2ul);
+            WriteLE32(primaryHdr, 80, finalNumEntries);
             WriteLE32(primaryHdr, 88, entriesCrc);
             WriteLE32(primaryHdr, 16, 0u);
             uint primaryHdrCrc = ComputeCrc32(primaryHdr, 0, (int)headerSize);
@@ -2424,6 +2591,7 @@ namespace P8Edl
             WriteLE64(backupHdr, 24, altLba);
             WriteLE64(backupHdr, 32, 1ul);
             WriteLE64(backupHdr, 72, backupEntryLba);
+            WriteLE32(backupHdr, 80, finalNumEntries);
             WriteLE32(backupHdr, 88, entriesCrc);
             WriteLE32(backupHdr, 16, 0u);
             uint backupHdrCrc = ComputeCrc32(backupHdr, 0, (int)headerSize);
@@ -2433,13 +2601,10 @@ namespace P8Edl
             Buffer.BlockCopy(entryArea, 0, backupWrite, 0, 32 * 512);
             Buffer.BlockCopy(backupHdr, 0, backupWrite, 32 * 512, 512);
 
-            Log(string.Format("自动安全扩容: 从 userdata 末尾切出 {0} MiB vendor (LBA {1}..{2})，原厂 p1-p48 保持不变...",
-                (actualVendorSectors * 512ul) / (1024ul * 1024ul), vendorStart, vendorLast));
-
             ProgramBytes(0, 1ul, primaryWrite, SectorSize);
             ProgramBytes(0, backupEntryLba, backupWrite, SectorSize);
 
-            // 5) Read back and verify Primary GPT CRC & vendor entry
+            // 5) Read back and verify Primary GPT CRC & partition entries
             byte[] verifyGpt = ReadSectors(0, 0ul, 34u, SectorSize);
             uint rbHdrCrc = ReadLE32(verifyGpt, 512 + 16);
             uint rbEntCrc = ReadLE32(verifyGpt, 512 + 88);
@@ -2449,9 +2614,11 @@ namespace P8Edl
             }
             Dictionary<string, GptPartitionInfo> verifyParts = ParseGptBuffer(verifyGpt);
             GptPartitionInfo vPart;
-            if (!verifyParts.TryGetValue("vendor", out vPart) || vPart.StartLba != vendorStart || vPart.LastLba != vendorLast)
+            GptPartitionInfo uPart;
+            if (!verifyParts.TryGetValue("vendor", out vPart) || vPart.StartLba != vendorStart || vPart.LastLba != vendorLast ||
+                !verifyParts.TryGetValue("userdata", out uPart) || uPart.LastLba != newUserdataLast)
             {
-                throw new IOException("扩容后回读未匹配到预期 vendor 分区！");
+                throw new IOException("扩容后回读未匹配到预期 vendor / userdata 分区！");
             }
             Log("GPT 主/备分区表写入并回读校验通过！");
             return verifyParts;
@@ -2753,7 +2920,14 @@ namespace P8Edl
 function Ensure-EdlEngineLoaded {
     if (-not ([System.Management.Automation.PSTypeName]'P8Edl.P8EdlClient').Type) {
         Write-Info "正在初始化内置 9008 刷机引擎..."
-        Add-Type -TypeDefinition $P8EdlCSharpSource -ReferencedAssemblies @("System.Xml") -ErrorAction Stop
+        try {
+            Add-Type -TypeDefinition $P8EdlCSharpSource -ReferencedAssemblies @("System.Xml") -ErrorAction Stop
+        } catch {
+            Write-Err ("内置 9008 刷机引擎编译/加载失败：{0}" -f $_.Exception.Message)
+            Write-Host "  - 常见原因：360 / 火绒 / 其他安全软件拦截了 PowerShell 动态编译（csc.exe / Add-Type）。" -ForegroundColor Yellow
+            Write-Host "  - 解决：暂时退出或放行安全软件后，右键以管理员身份重新运行「一键刷机.bat」；若仍失败请拍下本窗口完整报错。" -ForegroundColor Yellow
+            throw "内置 9008 刷机引擎加载失败。"
+        }
     }
 }
 
@@ -2769,6 +2943,8 @@ function Find-RequiredImages {
     $twrp = Get-ChildItem -LiteralPath $imgDir -Filter "twrp-*.img" -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
     $sys  = Join-Path $imgDir "system.img"
     $ven  = Join-Path $imgDir "vendor.img"
+    $venPatchN = Join-Path $imgDir "vendor-8703n-patch.img"
+    $venPatchF = Join-Path $imgDir "vendor-8703f-patch.img"
     $cache = Join-Path $imgDir "cache.img"
 
     if (-not (Test-Path -LiteralPath $firehose)) { throw "缺少 9008 引导文件: 9008\prog_emmc_firehose_8953_ddr.mbn" }
@@ -2776,6 +2952,8 @@ function Find-RequiredImages {
     if (-not $twrp) { throw "缺少签名 TWRP 镜像: images\twrp-*.img" }
     if (-not (Test-Path -LiteralPath $sys)) { throw "缺少系统镜像: images\system.img" }
     if (-not (Test-Path -LiteralPath $ven)) { throw "缺少 vendor 镜像: images\vendor.img" }
+    if (-not (Test-Path -LiteralPath $venPatchN)) { throw "缺少 TB-8703N/8703X vendor 固件布局补丁: images\vendor-8703n-patch.img" }
+    if (-not (Test-Path -LiteralPath $venPatchF)) { throw "缺少 TB-8703F vendor 固件布局补丁: images\vendor-8703f-patch.img" }
     if (-not (Test-Path -LiteralPath $cache)) { throw "缺少空白 cache ext4 镜像: images\cache.img" }
 
     return [PSCustomObject]@{
@@ -2786,6 +2964,8 @@ function Find-RequiredImages {
         Twrp          = $twrp.FullName
         System        = $sys
         Vendor        = $ven
+        VendorPatch8703N = $venPatchN
+        VendorPatch8703F = $venPatchF
         Cache         = $cache
     }
 }
@@ -2801,7 +2981,9 @@ try {
     $files = Find-RequiredImages
     Validate-SignedImg $files.Boot "Boot"
     Validate-SignedImg $files.Twrp "TWRP"
-    Validate-SparseImg $files.Vendor "Vendor"
+    Validate-SparseImg $files.Vendor "Vendor" $VENDOR_IMG_SHA256 $VENDOR_IMG_BLKS
+    Validate-SparseImg $files.VendorPatch8703N "Vendor 补丁 (8703N/8703X)" $VENDOR_PATCH_8703N_SHA256 $VENDOR_IMG_BLKS
+    Validate-SparseImg $files.VendorPatch8703F "Vendor 补丁 (8703F)" $VENDOR_PATCH_8703F_SHA256 $VENDOR_IMG_BLKS
     Validate-SparseImg $files.System "System"
     Validate-CacheImg $files.Cache "Cache"
     if ($files.Firehose8703N) {
@@ -2833,6 +3015,23 @@ try {
         exit 1
     }
 
+    if ($st.ComPorts.Count -eq 0 -and $st.NoDriver.Count -gt 0) {
+        Write-Host ""
+        Write-Err "检测到 9008 设备，但系统仍未将其识别为串口（可能被 WinUSB / libusbK / Zadig 等驱动占用，或内置驱动安装后尚未生效）。"
+        foreach ($nd in $st.NoDriver) {
+            Write-Host ("  - 设备: {0}" -f $nd.Name) -ForegroundColor Yellow
+            Write-Host ("    实例: {0}  状态: {1}  错误码: {2}  服务: {3}" -f $nd.DeviceID, $nd.Status, $nd.ErrorCode, $nd.Service) -ForegroundColor DarkGray
+        }
+        Write-Host ""
+        Write-Host "解决步骤：" -ForegroundColor Yellow
+        Write-Host "  1. 打开设备管理器，找到该 9008 设备（可能在「通用串行总线设备」或带黄色感叹号）；"
+        Write-Host "  2. 右键卸载设备；如出现「删除此设备的驱动程序软件」请勾选；"
+        Write-Host "  3. 拔掉 USB 线，长按平板电源键 10 秒彻底关机；"
+        Write-Host "  4. 重新按住【音量上键】插线进入 9008，再重新双击「一键刷机.bat」由脚本安装 WHQL 驱动。"
+        Write-Host ""
+        exit 1
+    }
+
     if ($st.ComPorts.Count -eq 0) {
         Write-Host ""
         Write-Err "未检测到高通 9008 设备！当前不是 9008 模式，无法刷机。"
@@ -2846,27 +3045,23 @@ try {
         exit 1
     }
 
-    $targetPort = $st.ComPorts[0]
-    if ($st.ComPorts.Count -gt 1) {
-        Write-Warn "检测到多个 9008 端口，请选择目标端口："
-        for ($i = 0; $i -lt $st.ComPorts.Count; $i++) {
-            Write-Host ("  [{0}] {1} - {2}" -f ($i + 1), $st.ComPorts[$i].ComPort, $st.ComPorts[$i].Name)
-        }
-        $sel = (Read-Host "请输入序号 (1-$($st.ComPorts.Count))").Trim()
-        $idx = 0
-        if (-not [int]::TryParse($sel, [ref]$idx) -or $idx -lt 1 -or $idx -gt $st.ComPorts.Count) {
-            throw "无效选择。"
-        }
-        $targetPort = $st.ComPorts[$idx - 1]
-    }
+    $targetPort = Select-9008TargetPort $st
 
     if (Ensure-9008DriverNoSuspend $targetPort.Service $targetPort.DeviceID) {
-        $prevDevId = $targetPort.DeviceID
-        $st = Get-9008Status
-        if ($st.ComPorts.Count -gt 0) {
-            $matched = $st.ComPorts | Where-Object { $_.DeviceID -eq $prevDevId } | Select-Object -First 1
-            $targetPort = if ($matched) { $matched } else { $st.ComPorts[0] }
+        Wait-9008Reenter "已修改驱动 USB 自动休眠注册表，必须重新插线进入 9008 才能生效，并重置平板 Sahara 状态。"
+        Write-Info "正在等待系统重新识别 9008 COM 端口..."
+        $st = Wait-9008ComPorts 15
+        if ($st.ComPorts.Count -eq 0) {
+            Write-Host ""
+            if ($st.ErrorPorts.Count -gt 0) {
+                Show-9008PortDiagnostics $st
+            } elseif ($st.NoDriver.Count -gt 0) {
+                Write-Warn ("重新插线后系统仍只检测到未绑定串口的 9008 设备: {0}（可能被 WinUSB/libusbK 等驱动占用）。" -f $st.NoDriver[0].Name)
+            }
+            Write-Err "重新插线后仍未检测到可用的 9008 COM 端口，已中止。请确认长按电源键关机后按住了【音量上键】并重新运行脚本。"
+            exit 1
         }
+        $targetPort = Select-9008TargetPort $st
     }
 
     Write-Ok ("已检测到 9008 设备: {0} ({1})" -f $targetPort.ComPort, $targetPort.Name)
@@ -2928,6 +3123,27 @@ try {
         [void]$edl.EnsureFirehose($progBytes, $prog8703nBytes)
         $edl.ConfigureEmmc()
 
+        $effectiveMsmId = [uint32]$edl.DetectedMsmId
+        if ($effectiveMsmId -ne 0x000460E1 -and $effectiveMsmId -ne 0x000660E1) {
+            Write-Host ""
+            Write-Warn ("未能通过 Sahara 自动识别芯片型号 (MSM_ID=0x{0:X6})。设备可能已处于 Firehose 模式（例如上次刷机中途退出后未重新进入 9008），此时无法自动区分 8703F 与 8703N/8703X。" -f $effectiveMsmId)
+            Write-Host "为避免给 LTE 机型刷入 Wi-Fi 版 vendor 固件布局，请明确选择本机型号：" -ForegroundColor Yellow
+            Write-Host "  [1] TB-8703N / TB-8703X（LTE，MSM8953）"
+            Write-Host "  [2] TB-8703F（Wi-Fi，APQ8053）"
+            Write-Host "  如果不确定型号：直接回车安全中止，长按电源键 10 秒关机后按住【音量上键】重新插线进入 9008，再重新运行本脚本即可自动识别。" -ForegroundColor DarkGray
+            $modelSel = (Read-Host "请输入 1 或 2（直接回车安全中止）").Trim()
+            if ($modelSel -eq "1") {
+                $effectiveMsmId = [uint32]0x000460E1
+                Write-Ok "已按用户选择使用 TB-8703N / TB-8703X (MSM8953 LTE版) 固件布局"
+            } elseif ($modelSel -eq "2") {
+                $effectiveMsmId = [uint32]0x000660E1
+                Write-Ok "已按用户选择使用 TB-8703F (APQ8053 Wi-Fi版) 固件布局"
+            } else {
+                Write-Warn "未确认机型，已安全中止，未向平板写入任何数据。"
+                throw "未确认机型，已中止刷机。"
+            }
+        }
+
         Write-Info "步骤 2/6：读取并检查实机分区表（未扩容自动安全扩容）..."
         $ts = Get-Date -Format "yyyyMMdd-HHmmss"
         $gptBackup = Join-Path $ScriptDir "gpt-backup-$ts.bin"
@@ -2964,12 +3180,27 @@ try {
             Write-Ok "recovery (TWRP) 分区写入并硬件校验一致"
         }
 
-        Write-Info "步骤 4/6：写入 vendor 分区..."
+        Write-Info "步骤 4/6：写入 vendor 分区（写入后自动适配机型固件布局）..."
         $venPart = $parts["vendor"]
         $progState.Label = "写入 vendor  "; $progState.LastPct = -1
         $edl.ProgramSparseFile(0, $venPart.StartLba, $files.Vendor, $venPart.NumSectors, 512)
         Write-Host ""
-        Write-Ok "vendor 分区写入完成"
+        $venPatchFile = ""
+        $venPatchLabel = ""
+        if ($effectiveMsmId -eq 0x000460E1) {
+            $venPatchFile = $files.VendorPatch8703N
+            $venPatchLabel = "TB-8703N / TB-8703X (MSM8953 LTE版)"
+        } elseif ($effectiveMsmId -eq 0x000660E1) {
+            $venPatchFile = $files.VendorPatch8703F
+            $venPatchLabel = "TB-8703F (APQ8053 Wi-Fi版)"
+        } else {
+            throw ("无法确定机型 (MSM_ID=0x{0:X6})，拒绝写入 vendor 固件补丁！" -f $effectiveMsmId)
+        }
+        Write-Info ("机型适配: {0}，正在把 GPU ZAP 固件部署到 /vendor/firmware/ ..." -f $venPatchLabel)
+        $progState.Label = "适配 vendor  "; $progState.LastPct = -1
+        $edl.ProgramSparseFile(0, $venPart.StartLba, $venPatchFile, $venPart.NumSectors, 512)
+        Write-Host ""
+        Write-Ok ("vendor 分区写入完成并已适配 {0} 固件布局" -f $venPatchLabel)
 
         Write-Info "步骤 5/6：写入 system 系统分区（约 2.2 GB，请耐心等待约 1-2 分钟）..."
         $sysPart = $parts["system"]
@@ -3026,7 +3257,7 @@ try {
     Write-Host ""
     Write-Host "=====================================================================" -ForegroundColor Green
     Write-Host "   刷机全部完成！平板正在自动重启进入 LineageOS 22.2 (build96)" -ForegroundColor Green
-    Write-Host "   首次开机将自动格式化加密 userdata 分区（cache 已预格式化），约需 2-4 分钟，请耐心等待。" -ForegroundColor Green
+    Write-Host "   首次开机将自动格式化加密 userdata 分区（cache 已预格式化），实测约需 3 分钟（慢的话 5 分钟），请耐心等待。" -ForegroundColor Green
     Write-Host "   若屏幕仍保持黑屏未自动重启，请直接拔掉数据线后长按电源键 10 秒开机。" -ForegroundColor Yellow
     Write-Host "=====================================================================" -ForegroundColor Green
     exit 0
