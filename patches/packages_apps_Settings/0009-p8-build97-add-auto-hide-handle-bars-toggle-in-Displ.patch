@@ -1,0 +1,175 @@
+From 3b2186e34b9a5cd9cc1b5c2fdf60d3fca48b2da7 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Tue, 22 Dec 2026 19:08:14 +0800
+Subject: [PATCH 2/2] p8-build97: add auto-hide handle bars toggle in Display
+ settings
+
+Add a SearchIndexable SwitchPreferenceCompat under Settings -> Display backed by Settings.Secure p8_auto_hide_handle_bars (default enabled) to toggle automatic hiding of the top windowing handle and bottom gesture bar.
+
+Change-Id: I9f7912cd233cbdcecb434a52910afa7f9c604d78
+---
+ res/values-zh-rCN/strings.xml                 |   3 +
+ res/values/strings.xml                        |   3 +
+ res/xml/display_settings.xml                  |   8 ++
+ ...utoHideHandleBarsPreferenceController.java | 102 ++++++++++++++++++
+ 4 files changed, 116 insertions(+)
+ create mode 100644 src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index 8b643bbc98b..94cb51c1aa1 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -5557,6 +5557,9 @@
+     <string name="p8_display_control_title">应用刷新率与分辨率</string>
+     <string name="p8_display_control_summary" formatted="false">为应用单独设置 90 Hz 高刷与 100% / 80% / 70% 渲染分辨率（游戏默认 80%）</string>
+     <string name="keywords_p8_display_control">90Hz, 高刷, 刷新率, 分辨率, 渲染, 显示性能</string>
++    <string name="p8_auto_hide_handle_bars_title">自动隐藏小白条</string>
++    <string name="p8_auto_hide_handle_bars_summary">无触摸 3 秒后自动隐藏顶部窗口化小白条与底部小白条，触摸屏幕时重新显示</string>
++    <string name="keywords_p8_auto_hide_handle_bars">自动隐藏, 小白条, 窗口化, 导航条, 手势条, 顶部, 底部</string>
+     <string name="p8_performance_profile_title">性能配置文件</string>
+     <string name="p8_performance_profile_summary">省电 / 均衡 / 高性能；默认均衡，高性能在息屏后自动回落</string>
+     <string name="keywords_p8_performance_profile">性能配置文件, 性能模式, 省电, 均衡, 高性能, CPU, GPU</string>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 426ad7d1967..98d0c733d79 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -13941,6 +13941,9 @@
+     <string name="p8_display_control_title">Per-app refresh rate &amp; resolution</string>
+     <string name="p8_display_control_summary" formatted="false">Set 90 Hz refresh rate and 100% / 80% / 70% render resolution per app (games default to 80%)</string>
+     <string name="keywords_p8_display_control">90Hz, refresh rate, resolution, rendering, display performance</string>
++    <string name="p8_auto_hide_handle_bars_title">Auto-hide handle bars</string>
++    <string name="p8_auto_hide_handle_bars_summary">Automatically hide the top windowing handle and bottom navigation bar after 3 seconds without touch; touch the screen to show again</string>
++    <string name="keywords_p8_auto_hide_handle_bars">auto hide, handle bar, windowing, navigation bar, gesture bar, pill</string>
+     <string name="p8_performance_profile_title">Performance profile</string>
+     <string name="p8_performance_profile_summary">Power save / Balanced / High performance; balanced by default, high performance pauses when the screen turns off</string>
+     <string name="keywords_p8_performance_profile">performance profile, power save, balanced, high performance, CPU, GPU</string>
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index 1fb789f1206..5ecffc3cfd0 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -206,6 +206,14 @@
+                 android:targetClass="com.android.settings.p8.P8DisplayControlActivity" />
+         </Preference>
+ 
++        <!-- Lenovo P8: auto-hide top windowing handle and bottom navigation bar -->
++        <SwitchPreferenceCompat
++            android:key="p8_auto_hide_handle_bars"
++            android:title="@string/p8_auto_hide_handle_bars_title"
++            android:summary="@string/p8_auto_hide_handle_bars_summary"
++            settings:keywords="@string/keywords_p8_auto_hide_handle_bars"
++            settings:controller="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController"/>
++
+         <SwitchPreferenceCompat
+             android:key="show_operator_name"
+             android:title="@string/show_operator_name_title"
+diff --git a/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+new file mode 100644
+index 00000000000..a463619bfbb
+--- /dev/null
++++ b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+@@ -0,0 +1,102 @@
++package com.android.settings.p8;
++
++import android.content.ContentResolver;
++import android.content.Context;
++import android.database.ContentObserver;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.UserHandle;
++import android.provider.Settings;
++
++import androidx.preference.Preference;
++import androidx.preference.PreferenceScreen;
++
++import com.android.settings.R;
++import com.android.settings.core.TogglePreferenceController;
++import com.android.settingslib.core.lifecycle.LifecycleObserver;
++import com.android.settingslib.core.lifecycle.events.OnStart;
++import com.android.settingslib.core.lifecycle.events.OnStop;
++
++/**
++ * Controls automatic hiding of the top desktop-windowing handle and bottom gesture navigation bar
++ * after inactivity; touching the screen brings both bars back.
++ */
++public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceController
++        implements LifecycleObserver, OnStart, OnStop {
++
++    public static final String SETTING_KEY = "p8_auto_hide_handle_bars";
++    private static final int DEFAULT_ENABLED = 1;
++
++    private Preference mPreference;
++    private ContentObserver mContentObserver;
++
++    public P8AutoHideHandleBarsPreferenceController(Context context, String preferenceKey) {
++        super(context, preferenceKey);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return AVAILABLE;
++    }
++
++    @Override
++    public boolean isChecked() {
++        return Settings.Secure.getIntForUser(
++                mContext.getContentResolver(),
++                SETTING_KEY,
++                DEFAULT_ENABLED,
++                UserHandle.USER_CURRENT) != 0;
++    }
++
++    @Override
++    public boolean setChecked(boolean isChecked) {
++        return Settings.Secure.putIntForUser(
++                mContext.getContentResolver(),
++                SETTING_KEY,
++                isChecked ? 1 : 0,
++                UserHandle.USER_CURRENT);
++    }
++
++    @Override
++    public int getSliceHighlightMenuRes() {
++        return R.string.menu_key_display;
++    }
++
++    @Override
++    public void displayPreference(PreferenceScreen screen) {
++        super.displayPreference(screen);
++        mPreference = screen.findPreference(getPreferenceKey());
++    }
++
++    @Override
++    public void onStart() {
++        final ContentResolver resolver = mContext.getContentResolver();
++        if (mContentObserver == null) {
++            mContentObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
++                @Override
++                public void onChange(boolean selfChange, Uri uri) {
++                    if (mPreference != null) {
++                        updateState(mPreference);
++                    }
++                }
++            };
++        }
++        resolver.registerContentObserver(
++                Settings.Secure.getUriFor(SETTING_KEY),
++                false /* notifyForDescendants */,
++                mContentObserver,
++                UserHandle.USER_ALL);
++        if (mPreference != null) {
++            updateState(mPreference);
++        }
++    }
++
++    @Override
++    public void onStop() {
++        if (mContentObserver != null) {
++            mContext.getContentResolver().unregisterContentObserver(mContentObserver);
++            mContentObserver = null;
++        }
++    }
++}
+-- 
+2.53.0
+

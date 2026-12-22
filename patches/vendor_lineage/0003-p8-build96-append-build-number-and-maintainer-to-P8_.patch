@@ -1,0 +1,33 @@
+From 17297f21c9c388902c83c38b0850d59ed9232f07 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Tue, 22 Dec 2026 22:32:41 +0800
+Subject: [PATCH] p8-build96: append build number and maintainer to P8_VERSION
+
+Change-Id: I01ae117ee05a6be5f066c2d1701387f440b1e185
+---
+ config/version.mk | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/config/version.mk b/config/version.mk
+index aee49306..ff8d07af 100644
+--- a/config/version.mk
++++ b/config/version.mk
+@@ -2,8 +2,14 @@ PRODUCT_VERSION_MAJOR = 22
+ PRODUCT_VERSION_MINOR = 2
+ 
+ # P8: 统一兼容版命名（8703F WiFi + 8703N LTE）：P8-8703-YYYYMMDD（构建机本地日期，可通过环境变量 P8_VERSION 覆盖）
++# 版本号追加 build 号（构建时传入 P8_BUILD）与维护者 GitHub 用户名。
++P8_GITHUB_USER := autumnshiu009
+ ifeq ($(P8_VERSION),)
+-  P8_VERSION := P8-8703-$(shell date +%Y%m%d)
++  ifneq ($(strip $(P8_BUILD)),)
++    P8_VERSION := P8-8703-$(shell date +%Y%m%d)-build$(strip $(P8_BUILD))-$(P8_GITHUB_USER)
++  else
++    P8_VERSION := P8-8703-$(shell date +%Y%m%d)-$(P8_GITHUB_USER)
++  endif
+ endif
+ 
+ ifeq ($(LINEAGE_VERSION_APPEND_TIME_OF_DAY),true)
+-- 
+2.53.0
+

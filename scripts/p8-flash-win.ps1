@@ -359,6 +359,10 @@ function Select-AdbDevice {
     }
 
     if ($devs.Count -eq 0) {
+        $edlPorts = @(Find-Edl9008Port)
+        if ($edlPorts.Count -gt 0) {
+            throw "未检测到 ADB 设备，但检测到平板当前处于 9008 模式（$($edlPorts[0].ComPort)）！`n请返回主菜单先选 [6] 通过 9008 刷入配套 TWRP，重启进入 TWRP 后再选 [2] 全新刷入。"
+        }
         throw "未检测到任何 ADB 设备！`n请确认：`n  1) 数据线已插稳（建议换主板后置 USB 口）；`n  2) 平板已进入 TWRP（音量上 + 电源键），或在正常系统中开启了「USB 调试」；`n  3) Windows 设备管理器中已正确安装 ADB 驱动。"
     }
 
@@ -879,7 +883,7 @@ function Invoke-FlashRomFlow {
     Write-Ok "全部刷机步骤与校验均已成功！正在重启平板进入系统..."
     [void](Invoke-Adb -Arguments @("reboot") -TimeoutMs 15000)
     Write-Host ""
-    Write-Host "提示：首次开机约需 2-4 分钟；扬声器上限为 -6 dB，请先调低音量再试音。" -ForegroundColor Green
+    Write-Host "提示：首次开机约需 2-4 分钟；build95 已还原原厂杜比音效与扬声器音量曲线，享受满血音效！" -ForegroundColor Green
 }
 
 function Invoke-FlashSingleImage {
@@ -945,43 +949,199 @@ function Find-Edl9008Port {
     return $ports
 }
 
+function Resolve-EdlToolInDir([string]$Dir) {
+    if ([string]::IsNullOrWhiteSpace($Dir) -or -not (Test-Path -LiteralPath $Dir)) {
+        return $null
+    }
+    $checkDirs = @($Dir, (Join-Path $Dir "bin"))
+    foreach ($d in $checkDirs) {
+        if (-not (Test-Path -LiteralPath $d)) { continue }
+        $emmcdl = Join-Path $d "emmcdl.exe"
+        if (Test-Path -LiteralPath $emmcdl) {
+            return [PSCustomObject]@{ Type = "emmcdl"; Emmcdl = $emmcdl; Dir = $d }
+        }
+    }
+    foreach ($d in $checkDirs) {
+        if (-not (Test-Path -LiteralPath $d)) { continue }
+        $sahara = Join-Path $d "QSaharaServer.exe"
+        $fh     = Join-Path $d "fh_loader.exe"
+        if ((Test-Path -LiteralPath $sahara) -and (Test-Path -LiteralPath $fh)) {
+            return [PSCustomObject]@{ Type = "qpst"; Sahara = $sahara; FhLoader = $fh; Dir = $d }
+        }
+    }
+    return $null
+}
+
 function Find-EdlTool {
-    $searchDirs = @(
+    $searchDirs = New-Object System.Collections.Generic.List[string]
+    foreach ($d in @(
         (Join-Path $ScriptDir "tools\edl"),
         (Join-Path $ScriptDir "9008"),
-        $ScriptDir,
-        "C:\Program Files (x86)\Qualcomm\QPST\bin",
-        "C:\Program Files\Qualcomm\QPST\bin",
-        "C:\XiaoMi\XiaoMiFlash\Source\ThirdParty\Qualcomm\fh_loader"
+        $ScriptDir
+    )) {
+        if ($d) { $searchDirs.Add($d) }
+    }
+
+    # 扫描所有本地固定盘符的常见 QPST / QFIL / MiFlash 安装目录
+    $drives = @("C:\")
+    try {
+        $fsDrives = [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq "Fixed" -and $_.IsReady }
+        if ($fsDrives) {
+            $drives = @($fsDrives | ForEach-Object { $_.RootDirectory.FullName })
+        }
+    } catch {}
+
+    $relPaths = @(
+        "Program Files (x86)\Qualcomm\QPST\bin",
+        "Program Files\Qualcomm\QPST\bin",
+        "Program Files (x86)\Qualcomm\QFIL",
+        "Program Files\Qualcomm\QFIL",
+        "Qualcomm\QPST\bin",
+        "Qualcomm\QFIL",
+        "QPST\bin",
+        "QFIL",
+        "XiaoMi\XiaoMiFlash\Source\ThirdParty\Qualcomm\fh_loader"
     )
-
-    foreach ($dir in $searchDirs) {
-        if (-not (Test-Path -LiteralPath $dir)) { continue }
-        $emmcdl = Join-Path $dir "emmcdl.exe"
-        if (Test-Path -LiteralPath $emmcdl) {
-            return [PSCustomObject]@{ Type = "emmcdl"; Emmcdl = $emmcdl }
+    foreach ($drv in $drives) {
+        foreach ($rel in $relPaths) {
+            $searchDirs.Add((Join-Path $drv $rel))
         }
     }
-    $cmdEmmcdl = Get-Command emmcdl.exe -ErrorAction SilentlyContinue
-    if ($cmdEmmcdl) {
-        return [PSCustomObject]@{ Type = "emmcdl"; Emmcdl = $cmdEmmcdl.Source }
+
+    # 从 Windows 注册表查找 QPST / QFIL 安装路径
+    $regRoots = @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )
+    foreach ($rr in $regRoots) {
+        try {
+            $items = Get-ItemProperty -Path $rr -ErrorAction SilentlyContinue | Where-Object {
+                $_.DisplayName -match 'QPST|QFIL|Qualcomm'
+            }
+            foreach ($it in $items) {
+                if ($it.InstallLocation) {
+                    $searchDirs.Add($it.InstallLocation.Trim('"'))
+                }
+                if ($it.DisplayIcon) {
+                    $iconPath = ($it.DisplayIcon -split ',')[0].Trim('"')
+                    if ($iconPath -and (Test-Path -LiteralPath $iconPath)) {
+                        $searchDirs.Add((Split-Path -Parent $iconPath))
+                    }
+                }
+            }
+        } catch {}
     }
 
-    foreach ($dir in $searchDirs) {
-        if (-not (Test-Path -LiteralPath $dir)) { continue }
-        $sahara = Join-Path $dir "QSaharaServer.exe"
-        $fh     = Join-Path $dir "fh_loader.exe"
-        if ((Test-Path -LiteralPath $sahara) -and (Test-Path -LiteralPath $fh)) {
-            return [PSCustomObject]@{ Type = "qpst"; Sahara = $sahara; FhLoader = $fh }
+    # 从开始菜单 / 桌面快捷方式解析 QFIL.exe / QPST 所在目录
+    $lnkDirs = @(
+        [Environment]::GetFolderPath("CommonStartMenu"),
+        [Environment]::GetFolderPath("StartMenu"),
+        [Environment]::GetFolderPath("CommonDesktopDirectory"),
+        [Environment]::GetFolderPath("Desktop")
+    )
+    try {
+        $wsh = New-Object -ComObject WScript.Shell
+        foreach ($ld in $lnkDirs) {
+            if (-not $ld -or -not (Test-Path -LiteralPath $ld)) { continue }
+            $lnks = Get-ChildItem -LiteralPath $ld -Filter "*.lnk" -Recurse -ErrorAction SilentlyContinue | Where-Object {
+                $_.Name -match 'QFIL|QPST'
+            }
+            foreach ($lnk in $lnks) {
+                try {
+                    $tp = $wsh.CreateShortcut($lnk.FullName).TargetPath
+                    if ($tp -and (Test-Path -LiteralPath $tp)) {
+                        $searchDirs.Add((Split-Path -Parent $tp))
+                    }
+                } catch {}
+            }
         }
+    } catch {}
+
+    $seen = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    # 优先查找 QPST/QFIL (QSaharaServer + fh_loader) 或 emmcdl
+    foreach ($dir in $searchDirs) {
+        if ([string]::IsNullOrWhiteSpace($dir) -or -not $seen.Add($dir)) { continue }
+        $hit = Resolve-EdlToolInDir $dir
+        if ($hit) { return $hit }
     }
-    $cmdSahara = Get-Command QSaharaServer.exe -ErrorAction SilentlyContinue
-    $cmdFh     = Get-Command fh_loader.exe -ErrorAction SilentlyContinue
-    if ($cmdSahara -and $cmdFh) {
-        return [PSCustomObject]@{ Type = "qpst"; Sahara = $cmdSahara.Source; FhLoader = $cmdFh.Source }
+
+    foreach ($exeName in @("QFIL.exe", "QSaharaServer.exe", "fh_loader.exe", "emmcdl.exe")) {
+        $cmd = Get-Command $exeName -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source) {
+            $hit = Resolve-EdlToolInDir (Split-Path -Parent $cmd.Source)
+            if ($hit) { return $hit }
+        }
     }
 
     return $null
+}
+
+function Invoke-EdlProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$WorkDir,
+        [int]$TimeoutMs = 180000
+    )
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ExePath
+    $psi.Arguments = (($Arguments | ForEach-Object { Format-Arg $_ }) -join " ")
+    $psi.WorkingDirectory = $WorkDir
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+
+    Write-Host ("  > {0} {1}" -f (Split-Path -Leaf $ExePath), $psi.Arguments) -ForegroundColor DarkGray
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+
+    if (-not $proc.WaitForExit($TimeoutMs)) {
+        try { $proc.Kill() } catch {}
+        throw "9008 工具执行超时 (${TimeoutMs}ms): $(Split-Path -Leaf $ExePath)"
+    }
+    $proc.WaitForExit()
+
+    $stdout = $outTask.GetAwaiter().GetResult()
+    $stderr = $errTask.GetAwaiter().GetResult()
+    $combined = ($stdout + "`n" + $stderr).Trim()
+    if ($combined) {
+        $lines = ($combined -split "`r?`n") | Where-Object { $_.Trim() -ne "" } | Select-Object -Last 25
+        foreach ($l in $lines) { Write-Host "    $l" }
+    }
+
+    return [PSCustomObject]@{
+        ExitCode = $proc.ExitCode
+        StdOut   = $stdout
+        StdErr   = $stderr
+    }
+}
+
+function Get-AsciiEdlWorkDir {
+    # Qualcomm QSaharaServer / fh_loader 无法处理含中文或空格的路径，强制使用纯 ASCII 临时目录
+    $tag = [System.Guid]::NewGuid().ToString("N").Substring(0, 8)
+    $candidates = @()
+    if ($env:PUBLIC -and $env:PUBLIC -match '^[A-Za-z]:\\[\x20-\x7E]+$' -and $env:PUBLIC -notmatch '\s') {
+        $candidates += (Join-Path $env:PUBLIC "p8_edl_$tag")
+    }
+    $sysDrive = if ($env:SystemDrive) { "$($env:SystemDrive)\" } else { "C:\" }
+    $candidates += (Join-Path $sysDrive "p8_edl_$tag")
+    $candidates += (Join-Path $env:TEMP "p8_edl_$tag")
+
+    foreach ($c in $candidates) {
+        try {
+            New-Item -ItemType Directory -Path $c -Force | Out-Null
+            return $c
+        } catch {}
+    }
+    throw "无法创建 9008 临时工作目录。"
 }
 
 function Parse-GptPartitionByName([string]$GptBinPath, [string]$TargetName) {
@@ -1032,17 +1192,27 @@ function Invoke-EdlFlashTwrp($Files) {
 
     $tool = Find-EdlTool
     if (-not $tool) {
-        Write-Warn "未检测到 9008 命令行刷写工具（emmcdl.exe 或 QSaharaServer.exe + fh_loader.exe）。"
+        Write-Warn "未自动检测到 QFIL / QPST / emmcdl 命令行刷写工具。"
         Write-Host ""
-        Write-Host "如需在本脚本内直接 9008 刷入 TWRP，请任选以下一种方式：" -ForegroundColor Yellow
-        Write-Host "  1. 将 emmcdl.exe（或 QSaharaServer.exe + fh_loader.exe）放入本目录的 tools\edl\ 或 9008\ 文件夹；"
-        Write-Host "  2. 或在电脑安装 QPST 2.7.460+（默认目录 C:\Program Files (x86)\Qualcomm\QPST\bin\）。"
+        Write-Host "如果你已安装 QFIL / QPST（在自定义盘符或桌面目录）：" -ForegroundColor Yellow
+        Write-Host "  直接把 QFIL.exe / fh_loader.exe 或其所在文件夹拖入本窗口后按回车即可！" -ForegroundColor Yellow
+        Write-Host "  （直接回车取消；也可将 QSaharaServer.exe + fh_loader.exe 放入本包 9008\ 目录）"
         Write-Host ""
-        Write-Info "提示：本包已自带引导文件 $((Split-Path -Leaf $Files.FirehosePath))（位于 9008\ 目录），也可直接使用 QFIL / 中文 9008 工具按刷机教程写入 recovery 分区。"
-        return
+        $manualPath = (Read-Host "请拖入 QFIL / QPST 目录或 exe 路径（回车取消）").Trim().Trim('"')
+        if ([string]::IsNullOrWhiteSpace($manualPath)) {
+            Write-Info "已取消 9008 写入。本包自带引导文件 9008\$((Split-Path -Leaf $Files.FirehosePath))，也可直接用 QFIL 图形界面刷入。"
+            return
+        }
+        if (Test-Path -LiteralPath $manualPath -PathType Leaf) {
+            $manualPath = Split-Path -Parent $manualPath
+        }
+        $tool = Resolve-EdlToolInDir $manualPath
+        if (-not $tool) {
+            throw "在 '$manualPath' 中未找到 QSaharaServer.exe + fh_loader.exe（或 emmcdl.exe）。请确认选择的是 QFIL / QPST 的 bin 安装目录。"
+        }
     }
 
-    Write-Info ("已检测到 9008 刷写工具: {0}" -f $tool.Type)
+    Write-Ok ("已检测到 9008 刷写工具: {0} ({1})" -f $tool.Type, $tool.Dir)
     Write-Info ("引导文件: {0}" -f $Files.FirehosePath)
     Write-Info ("目标 TWRP: {0} ({1} 字节)" -f (Split-Path -Leaf $Files.TwrpPath), $twrpFi.Length)
     Write-Host ""
@@ -1075,70 +1245,73 @@ function Invoke-EdlFlashTwrp($Files) {
         return
     }
 
-    if ($tool.Type -eq "emmcdl") {
-        Write-Info "正在使用 emmcdl 写入 recovery 分区..."
-        & $tool.Emmcdl -p $targetPort.ComPort -f $Files.FirehosePath -b recovery $Files.TwrpPath
-        if ($LASTEXITCODE -ne 0) {
-            throw "emmcdl 写入失败（退出码 $LASTEXITCODE）。若刚进入 9008 失败过一次，请长按电源或戳 Reset 孔重新进 9008 再试。"
-        }
-    } else {
-        $work = Get-HostWorkDir
-        $portArg = "\\.\$($targetPort.ComPort)"
+    $edlWork = Get-AsciiEdlWorkDir
+    try {
+        # 复制到纯 ASCII 短路径目录，彻底规避高通工具遇到中文/空格路径崩溃的问题
+        $progLocal = Join-Path $edlWork "prog.mbn"
+        $twrpLocal = Join-Path $edlWork "twrp.img"
+        Copy-Item -LiteralPath $Files.FirehosePath -Destination $progLocal -Force
+        Copy-Item -LiteralPath $Files.TwrpPath -Destination $twrpLocal -Force
 
-        Write-Info "步骤 1/3：通过 QSaharaServer 下发引导文件..."
-        & $tool.Sahara -p $portArg -s "13:$($Files.FirehosePath)"
-        if ($LASTEXITCODE -ne 0) {
-            throw "QSaharaServer 下发引导失败（退出码 $LASTEXITCODE）。请重新进 9008 后再试。"
-        }
-        Start-Sleep -Seconds 2
+        if ($tool.Type -eq "emmcdl") {
+            Write-Info "正在使用 emmcdl 写入 recovery 分区..."
+            $res = Invoke-EdlProcess -ExePath $tool.Emmcdl -Arguments @("-p", $targetPort.ComPort, "-f", "prog.mbn", "-b", "recovery", "twrp.img") -WorkDir $edlWork -TimeoutMs 180000
+            if ($res.ExitCode -ne 0) {
+                throw "emmcdl 写入失败（退出码 $($res.ExitCode)）。若刚进入 9008 失败过一次，请长按电源 10 秒重启并重新按住音量+插线进 9008 再试。"
+            }
+        } else {
+            $portArg = "\\.\$($targetPort.ComPort)"
 
-        Write-Info "步骤 2/3：读取实机 GPT 分区表并定位 recovery 扇区..."
-        $readXml = Join-Path $work "read_gpt.xml"
-        $gptOut  = Join-Path $work "gpt_live.bin"
-        $readContent = @"
+            Write-Info "步骤 1/3：通过 QSaharaServer 下发引导文件..."
+            $res1 = Invoke-EdlProcess -ExePath $tool.Sahara -Arguments @("-p", $portArg, "-s", "13:prog.mbn") -WorkDir $edlWork -TimeoutMs 60000
+            if ($res1.ExitCode -ne 0) {
+                throw "QSaharaServer 下发引导失败（退出码 $($res1.ExitCode)）。请长按电源 10 秒关机，重新按住音量+插线进 9008 再试（同一轮 9008 握手失败一次后必须重进 9008）。"
+            }
+            Start-Sleep -Seconds 2
+
+            Write-Info "步骤 2/3：读取实机 GPT 分区表并定位 recovery 扇区..."
+            $readXml = Join-Path $edlWork "read_gpt.xml"
+            $gptOut  = Join-Path $edlWork "gpt_live.bin"
+            $readContent = @"
 <?xml version="1.0" ?>
 <data>
   <read SECTOR_SIZE_IN_BYTES="512" filename="gpt_live.bin" num_partition_sectors="34" physical_partition_number="0" start_sector="0"/>
 </data>
 "@
-        [System.IO.File]::WriteAllText($readXml, $readContent, (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($readXml, $readContent, (New-Object System.Text.UTF8Encoding($false)))
 
-        Push-Location $work
-        try {
-            & $tool.FhLoader --port=$portArg --memoryname=emmc --sendxml=$readXml --noprompt --zlpawarehost=1
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $gptOut)) {
-                throw "fh_loader 读取实机 GPT 失败（退出码 $LASTEXITCODE）。"
+            $res2 = Invoke-EdlProcess -ExePath $tool.FhLoader -Arguments @("--port=$portArg", "--memoryname=emmc", "--sendxml=read_gpt.xml", "--noprompt", "--zlpawarehost=1") -WorkDir $edlWork -TimeoutMs 60000
+            if ($res2.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $gptOut)) {
+                throw "fh_loader 读取实机 GPT 失败（退出码 $($res2.ExitCode)）。请重新进 9008 后再试。"
             }
-        } finally {
-            Pop-Location
-        }
 
-        $recPart = Parse-GptPartitionByName -GptBinPath $gptOut -TargetName "recovery"
-        if (-not $recPart) {
-            throw "未在实机 GPT 中找到 recovery 分区，已中止写入以保安全。"
-        }
-        $needSectors = [uint64][Math]::Ceiling($twrpFi.Length / 512.0)
-        if ($needSectors -gt $recPart.NumSectors) {
-            throw "TWRP 体积（$needSectors 扇区）超过 recovery 分区上限（$($recPart.NumSectors) 扇区），拒绝写入。"
-        }
-        Write-Ok ("已定位 recovery 分区: start_sector={0}, 总扇区={1}, 本次写入={2}" -f $recPart.StartLba, $recPart.NumSectors, $needSectors)
+            $recPart = Parse-GptPartitionByName -GptBinPath $gptOut -TargetName "recovery"
+            if (-not $recPart) {
+                throw "未在实机 GPT 中找到 recovery 分区，已中止写入以保安全。"
+            }
+            $needSectors = [uint64][Math]::Ceiling($twrpFi.Length / 512.0)
+            if ($needSectors -gt $recPart.NumSectors) {
+                throw "TWRP 体积（$needSectors 扇区）超过 recovery 分区上限（$($recPart.NumSectors) 扇区），拒绝写入。"
+            }
+            Write-Ok ("已定位 recovery 分区: start_sector={0}, 总扇区={1}, 本次写入={2}" -f $recPart.StartLba, $recPart.NumSectors, $needSectors)
 
-        Write-Info "步骤 3/3：写入 TWRP 镜像到 recovery 分区..."
-        $progXml = Join-Path $work "program_recovery.xml"
-        $twrpDir = Split-Path -Parent $Files.TwrpPath
-        $twrpName = Split-Path -Leaf $Files.TwrpPath
-        $progContent = @"
+            Write-Info "步骤 3/3：写入 TWRP 镜像到 recovery 分区..."
+            $progXml = Join-Path $edlWork "program_recovery.xml"
+            $progContent = @"
 <?xml version="1.0" ?>
 <data>
-  <program SECTOR_SIZE_IN_BYTES="512" file_sector_offset="0" filename="$twrpName" label="recovery" num_partition_sectors="$needSectors" physical_partition_number="0" sparse="false" start_sector="$($recPart.StartLba)"/>
+  <program SECTOR_SIZE_IN_BYTES="512" file_sector_offset="0" filename="twrp.img" label="recovery" num_partition_sectors="$needSectors" physical_partition_number="0" sparse="false" start_sector="$($recPart.StartLba)"/>
 </data>
 "@
-        [System.IO.File]::WriteAllText($progXml, $progContent, (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($progXml, $progContent, (New-Object System.Text.UTF8Encoding($false)))
 
-        & $tool.FhLoader --port=$portArg --memoryname=emmc --search_path=$twrpDir --sendxml=$progXml --noprompt --showpercentagecomplete --zlpawarehost=1
-        if ($LASTEXITCODE -ne 0) {
-            throw "fh_loader 写入 recovery 分区失败（退出码 $LASTEXITCODE）。"
+            $res3 = Invoke-EdlProcess -ExePath $tool.FhLoader -Arguments @("--port=$portArg", "--memoryname=emmc", "--search_path=.", "--sendxml=program_recovery.xml", "--noprompt", "--showpercentagecomplete", "--zlpawarehost=1") -WorkDir $edlWork -TimeoutMs 180000
+            if ($res3.ExitCode -ne 0) {
+                throw "fh_loader 写入 recovery 分区失败（退出码 $($res3.ExitCode)）。"
+            }
         }
+    } finally {
+        Remove-Item -LiteralPath $edlWork -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     Write-Host ""
@@ -1176,12 +1349,12 @@ try {
     Write-Host ("  9008引导: {0}" -f ($(if ($files.FirehosePath) { Split-Path -Leaf $files.FirehosePath } else { "未找到" })))
     Write-Host ""
     Write-Host "请选择操作：" -ForegroundColor Yellow
-    Write-Host "  [1] 保留数据升级刷机（推荐：已扩容且同系列 build87-93 脏刷升级）"
-    Write-Host "  [2] 全新刷入（支持未扩容机器一键自动切分 832 MiB vendor + 刷 ROM + Boot，清空数据）"
+    Write-Host "  [1] 保留数据升级刷机（推荐：已扩容且同系列 build87-94 脏刷升级）"
+    Write-Host "  [2] 全新刷入（需先进入配套 TWRP；自动切分 832 MiB vendor + 刷 ROM + Boot，清空数据）"
     Write-Host "  [3] 仅刷入签名 Boot（内核更新 / 救回 Boot）"
     Write-Host "  [4] 仅刷入配套 Treble TWRP（已有旧 TWRP 时升级 TWRP）"
     Write-Host "  [5] 仅执行 Treble 分区扩容（从原厂 p49 userdata 切出 832 MiB p50 vendor，自动备份 GPT）"
-    Write-Host "  [6] 9008 模式一键刷入配套 TWRP（实验功能：纯新机免 QFIL，需 9008 驱动 + emmcdl/QPST）"
+    Write-Host "  [6] 9008 模式一键刷入配套 TWRP（纯新机免手动操作 QFIL，自动找 QFIL/QPST/emmcdl）"
     Write-Host "  [7] 仅校验本目录刷机包 SHA256（不连接平板）"
     Write-Host "  [0] 退出"
     Write-Host ""

@@ -1,7 +1,7 @@
 @echo off
 setlocal
 chcp 65001 >nul
-title Lenovo P8 (TB-8703F / TB-8703N) LineageOS 22.2 Flasher
+title Lenovo P8 (TB-8703F / TB-8703N / TB-8703X) LineageOS 22.2 Flasher
 pushd "%~dp0"
 
 where powershell >nul 2>nul

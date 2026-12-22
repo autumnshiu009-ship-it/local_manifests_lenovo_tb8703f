@@ -1,0 +1,866 @@
+From 7893fafe7afb5f60eec141d2e0ddfdbc4f2ad219 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Tue, 22 Dec 2026 19:08:13 +0800
+Subject: [PATCH] p8-build97: auto-hide top app handle and bottom gesture bar
+ on inactivity
+
+Fade out the desktop windowing top app handle (WMShell) and stashed bottom gesture navigation bar (DisplayPolicy / WindowStateAnimator) after 3 seconds without touch input, and fade them back in immediately on touch.
+
+Controlled by Settings.Secure p8_auto_hide_handle_bars (default enabled). Preserves insets and gesture responsiveness while avoiding hiding when handle menus, drags, unstashed taskbar, IME, notification shade, keyguard, or non-gestural navigation are active.
+
+Change-Id: Ifb563a9e683215f36cbcf919845d979a7b4d51c4
+---
+ .../DesktopModeWindowDecorViewModel.java      | 167 +++++++++++
+ .../DesktopModeWindowDecoration.java          |  19 ++
+ .../viewholder/AppHandleViewHolder.kt         |  41 +++
+ .../com/android/server/wm/DisplayPolicy.java  | 281 ++++++++++++++++++
+ .../server/wm/WindowManagerService.java       |   4 +
+ .../server/wm/WindowStateAnimator.java        |   6 +-
+ 6 files changed, 516 insertions(+), 2 deletions(-)
+
+diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecorViewModel.java b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecorViewModel.java
+index aea4bda527b4..e114a778355c 100644
+--- a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecorViewModel.java
++++ b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecorViewModel.java
+@@ -51,8 +51,10 @@ import android.app.ActivityTaskManager;
+ import android.app.IActivityManager;
+ import android.app.IActivityTaskManager;
+ import android.content.ComponentName;
++import android.content.ContentResolver;
+ import android.content.Context;
+ import android.content.Intent;
++import android.database.ContentObserver;
+ import android.graphics.Point;
+ import android.graphics.PointF;
+ import android.graphics.Rect;
+@@ -63,6 +65,7 @@ import android.os.IBinder;
+ import android.os.Looper;
+ import android.os.RemoteException;
+ import android.os.UserHandle;
++import android.provider.Settings;
+ import android.util.Log;
+ import android.util.SparseArray;
+ import android.view.Choreographer;
+@@ -137,6 +140,7 @@ import com.android.wm.shell.sysui.KeyguardChangeListener;
+ import com.android.wm.shell.sysui.ShellCommandHandler;
+ import com.android.wm.shell.sysui.ShellController;
+ import com.android.wm.shell.sysui.ShellInit;
++import com.android.wm.shell.sysui.UserChangeListener;
+ import com.android.wm.shell.transition.FocusTransitionObserver;
+ import com.android.wm.shell.transition.Transitions;
+ import com.android.wm.shell.windowdecor.DesktopModeWindowDecoration.ExclusionRegionListener;
+@@ -166,6 +170,8 @@ import java.util.function.Supplier;
+ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+         FocusTransitionListener {
+     private static final String TAG = "DesktopModeWindowDecorViewModel";
++    private static final String P8_AUTO_HIDE_HANDLE_BARS_KEY = "p8_auto_hide_handle_bars";
++    private static final long P8_APP_HANDLE_AUTO_HIDE_DELAY_MS = 3000L;
+ 
+     private final DesktopModeWindowDecoration.Factory mDesktopModeWindowDecorFactory;
+     private final IWindowManager mWindowManager;
+@@ -241,6 +247,18 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+     private final FocusTransitionObserver mFocusTransitionObserver;
+     private final DesktopModeEventLogger mDesktopModeEventLogger;
+     private final DesktopModeUiEventLogger mDesktopModeUiEventLogger;
++    private boolean mAutoHideAppHandleEnabled = true;
++    private boolean mAppHandleAutoHidden = false;
++    private boolean mIsTouchDown = false;
++    private int mLastFocusedAppHandleTaskId = INVALID_TASK_ID;
++    private final Runnable mAutoHideAppHandleRunnable = this::hideAppHandlesIfEligible;
++    private final ContentObserver mAutoHideAppHandleObserver;
++    private final UserChangeListener mAutoHideUserChangeListener = new UserChangeListener() {
++        @Override
++        public void onUserChanged(int newUserId, @NonNull Context userContext) {
++            updateAutoHideAppHandleSetting();
++        }
++    };
+ 
+     public DesktopModeWindowDecorViewModel(
+             Context context,
+@@ -418,6 +436,12 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+         mFocusTransitionObserver = focusTransitionObserver;
+         mDesktopModeEventLogger = desktopModeEventLogger;
+         mDesktopModeUiEventLogger = desktopModeUiEventLogger;
++        mAutoHideAppHandleObserver = new ContentObserver(mMainHandler) {
++            @Override
++            public void onChange(boolean selfChange) {
++                updateAutoHideAppHandleSetting();
++            }
++        };
+ 
+         shellInit.addInitCallback(this::onInit, this);
+     }
+@@ -425,6 +449,16 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+     @OptIn(markerClass = ExperimentalCoroutinesApi.class)
+     private void onInit() {
+         mShellController.addKeyguardChangeListener(mDesktopModeKeyguardChangeListener);
++        mShellController.addUserChangeListener(mAutoHideUserChangeListener);
++        final ContentResolver resolver = mContext.getContentResolver();
++        if (resolver != null) {
++            resolver.registerContentObserver(
++                    Settings.Secure.getUriFor(P8_AUTO_HIDE_HANDLE_BARS_KEY),
++                    false /* notifyForDescendants */,
++                    mAutoHideAppHandleObserver,
++                    UserHandle.USER_ALL);
++        }
++        updateAutoHideAppHandleSetting();
+         mShellCommandHandler.addDumpCallback(this::dump, this);
+         mDisplayInsetsController.addGlobalInsetsChangedListener(
+                 new DesktopModeOnInsetsChangedListener());
+@@ -461,6 +495,11 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+         if (decor != null) {
+             decor.relayout(decor.mTaskInfo, isFocusedGlobally, decor.mExclusionRegion);
+         }
++        if (isFocusedGlobally && taskId != INVALID_TASK_ID
++                && taskId != mLastFocusedAppHandleTaskId) {
++            mLastFocusedAppHandleTaskId = taskId;
++            wakeAppHandlesAndScheduleAutoHide(/* animate= */ true);
++        }
+     }
+ 
+     @Override
+@@ -879,6 +918,7 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+ 
+         @Override
+         public void onClick(View v) {
++            wakeAppHandlesAndScheduleAutoHide(/* animate= */ true);
+             if (mIsDragging) {
+                 mIsDragging = false;
+                 return;
+@@ -935,6 +975,7 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+ 
+         @Override
+         public boolean onTouch(View v, MotionEvent e) {
++            onUserTouchActivity(e);
+             mMotionEvent = e;
+             final int id = v.getId();
+             final DesktopModeWindowDecoration decoration = mWindowDecorByTaskId.get(mTaskId);
+@@ -1319,6 +1360,7 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+      * @param ev the {@link MotionEvent} received by {@link EventReceiver}
+      */
+     private void handleReceivedMotionEvent(MotionEvent ev, InputMonitor inputMonitor) {
++        onUserTouchActivity(ev);
+         final DesktopModeWindowDecoration relevantDecor = getRelevantWindowDecor(ev);
+         if (DesktopModeStatus.canEnterDesktopMode(mContext)) {
+             if (!mInImmersiveMode && (relevantDecor == null
+@@ -1736,11 +1778,130 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+                 false /* applyStartTransactionOnDraw */, false /* shouldSetTaskPositionAndCrop */,
+                 mFocusTransitionObserver.hasGlobalFocus(taskInfo),
+                 mExclusionRegion);
++        if (mAutoHideAppHandleEnabled) {
++            mAppHandleAutoHidden = false;
++            windowDecoration.setAppHandleAutoHideAlpha(1f, /* animate= */ false);
++            applyAppHandleAutoHideAlphaToAll(1f, /* animate= */ true);
++            scheduleAutoHideAppHandles();
++        }
+         if (!DesktopModeFlags.ENABLE_HANDLE_INPUT_FIX.isTrue()) {
+             incrementEventReceiverTasks(taskInfo.displayId);
+         }
+     }
+ 
++    private void updateAutoHideAppHandleSetting() {
++        final ContentResolver resolver = mContext.getContentResolver();
++        final boolean enabled = resolver == null || Settings.Secure.getIntForUser(
++                resolver, P8_AUTO_HIDE_HANDLE_BARS_KEY, 1, UserHandle.USER_CURRENT) != 0;
++        mAutoHideAppHandleEnabled = enabled;
++        mMainHandler.removeCallbacks(mAutoHideAppHandleRunnable);
++        if (!enabled) {
++            mAppHandleAutoHidden = false;
++            applyAppHandleAutoHideAlphaToAll(1f, /* animate= */ true);
++            return;
++        }
++        if (!mIsTouchDown) {
++            scheduleAutoHideAppHandles();
++        }
++    }
++
++    private void onUserTouchActivity(@Nullable MotionEvent ev) {
++        if (!mAutoHideAppHandleEnabled || ev == null) {
++            return;
++        }
++        switch (ev.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++            case MotionEvent.ACTION_POINTER_DOWN:
++                mIsTouchDown = true;
++                mMainHandler.removeCallbacks(mAutoHideAppHandleRunnable);
++                showAppHandles(/* animate= */ true);
++                break;
++            case MotionEvent.ACTION_MOVE:
++                if (!mIsTouchDown) {
++                    mIsTouchDown = true;
++                    mMainHandler.removeCallbacks(mAutoHideAppHandleRunnable);
++                    showAppHandles(/* animate= */ true);
++                }
++                break;
++            case MotionEvent.ACTION_UP:
++            case MotionEvent.ACTION_CANCEL:
++                mIsTouchDown = false;
++                showAppHandles(/* animate= */ true);
++                scheduleAutoHideAppHandles();
++                break;
++            case MotionEvent.ACTION_HOVER_ENTER:
++            case MotionEvent.ACTION_HOVER_MOVE:
++            case MotionEvent.ACTION_SCROLL:
++                showAppHandles(/* animate= */ true);
++                scheduleAutoHideAppHandles();
++                break;
++            case MotionEvent.ACTION_HOVER_EXIT:
++                scheduleAutoHideAppHandles();
++                break;
++            default:
++                break;
++        }
++    }
++
++    private void wakeAppHandlesAndScheduleAutoHide(boolean animate) {
++        if (!mAutoHideAppHandleEnabled) {
++            return;
++        }
++        showAppHandles(animate);
++        if (!mIsTouchDown) {
++            scheduleAutoHideAppHandles();
++        }
++    }
++
++    private void showAppHandles(boolean animate) {
++        if (mAppHandleAutoHidden) {
++            mAppHandleAutoHidden = false;
++            applyAppHandleAutoHideAlphaToAll(1f, animate);
++        }
++    }
++
++    private void scheduleAutoHideAppHandles() {
++        mMainHandler.removeCallbacks(mAutoHideAppHandleRunnable);
++        if (mAutoHideAppHandleEnabled && !mIsTouchDown) {
++            mMainHandler.postDelayed(mAutoHideAppHandleRunnable, P8_APP_HANDLE_AUTO_HIDE_DELAY_MS);
++        }
++    }
++
++    private boolean canAutoHideAppHandles() {
++        if (!mAutoHideAppHandleEnabled || mIsTouchDown || mTransitionDragActive) {
++            return false;
++        }
++        for (int i = 0; i < mWindowDecorByTaskId.size(); i++) {
++            final DesktopModeWindowDecoration decor = mWindowDecorByTaskId.valueAt(i);
++            if (decor != null && (decor.isHandleMenuActive()
++                    || decor.isManageWindowsMenuActive()
++                    || decor.isMaximizeMenuActive())) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    private void hideAppHandlesIfEligible() {
++        if (!canAutoHideAppHandles()) {
++            if (mAutoHideAppHandleEnabled && !mIsTouchDown) {
++                scheduleAutoHideAppHandles();
++            }
++            return;
++        }
++        mAppHandleAutoHidden = true;
++        applyAppHandleAutoHideAlphaToAll(0f, /* animate= */ true);
++    }
++
++    private void applyAppHandleAutoHideAlphaToAll(float alpha, boolean animate) {
++        for (int i = 0; i < mWindowDecorByTaskId.size(); i++) {
++            final DesktopModeWindowDecoration decor = mWindowDecorByTaskId.valueAt(i);
++            if (decor != null) {
++                decor.setAppHandleAutoHideAlpha(alpha, animate);
++            }
++        }
++    }
++
+     private RunningTaskInfo getOtherSplitTask(int taskId) {
+         @SplitPosition int remainingTaskPosition = mSplitScreenController
+                 .getSplitPosition(taskId) == SPLIT_POSITION_BOTTOM_OR_RIGHT
+@@ -1762,6 +1923,8 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+         pw.println(innerPrefix + "mEventReceiversByDisplay=" + mEventReceiversByDisplay);
+         pw.println(innerPrefix + "mWindowDecorByTaskId=" + mWindowDecorByTaskId);
+         pw.println(innerPrefix + "mExclusionRegion=" + mExclusionRegion);
++        pw.println(innerPrefix + "mAutoHideAppHandleEnabled=" + mAutoHideAppHandleEnabled);
++        pw.println(innerPrefix + "mAppHandleAutoHidden=" + mAppHandleAutoHidden);
+     }
+ 
+     private class DesktopModeOnTaskRepositionAnimationListener
+@@ -1879,6 +2042,10 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
+                     decor.onKeyguardStateChanged(visible, occluded);
+                 }
+             }
++            if (!visible) {
++                mIsTouchDown = false;
++                wakeAppHandlesAndScheduleAutoHide(/* animate= */ false);
++            }
+         }
+     }
+ 
+diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecoration.java b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecoration.java
+index 4f211c852697..1e33f1f7da20 100644
+--- a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecoration.java
++++ b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecoration.java
+@@ -142,6 +142,7 @@ public class DesktopModeWindowDecoration extends WindowDecoration<WindowDecorLin
+     private final WindowManagerWrapper mWindowManagerWrapper;
+ 
+     private WindowDecorationViewHolder mWindowDecorViewHolder;
++    private float mAppHandleAutoHideAlpha = 1f;
+     private View.OnClickListener mOnCaptionButtonClickListener;
+     private View.OnTouchListener mOnCaptionTouchListener;
+     private View.OnLongClickListener mOnCaptionLongClickListener;
+@@ -504,6 +505,10 @@ public class DesktopModeWindowDecoration extends WindowDecoration<WindowDecorLin
+         if (oldRootView != mResult.mRootView) {
+             disposeStatusBarInputLayer();
+             mWindowDecorViewHolder = createViewHolder();
++            if (isAppHandle(mWindowDecorViewHolder)) {
++                asAppHandle(mWindowDecorViewHolder).setAutoHideAlpha(
++                        mAppHandleAutoHideAlpha, /* animate= */ false);
++            }
+         }
+ 
+         final Point position = new Point();
+@@ -775,6 +780,13 @@ public class DesktopModeWindowDecoration extends WindowDecoration<WindowDecorLin
+         throw new IllegalArgumentException("Unexpected layout resource id");
+     }
+ 
++    void setAppHandleAutoHideAlpha(float alpha, boolean animate) {
++        mAppHandleAutoHideAlpha = alpha;
++        if (isAppHandle(mWindowDecorViewHolder)) {
++            asAppHandle(mWindowDecorViewHolder).setAutoHideAlpha(alpha, animate);
++        }
++    }
++
+     private boolean isAppHandle(WindowDecorationViewHolder viewHolder) {
+         return viewHolder instanceof AppHandleViewHolder;
+     }
+@@ -1435,6 +1447,10 @@ public class DesktopModeWindowDecoration extends WindowDecoration<WindowDecorLin
+         }
+     }
+ 
++    boolean isManageWindowsMenuActive() {
++        return mManageWindowsMenu != null;
++    }
++
+     void closeManageWindowsMenu() {
+         if (mManageWindowsMenu != null) {
+             mManageWindowsMenu.animateClose();
+@@ -1629,6 +1645,9 @@ public class DesktopModeWindowDecoration extends WindowDecoration<WindowDecorLin
+         closeManageWindowsMenu();
+         mExclusionRegionListener.onExclusionRegionDismissed(mTaskInfo.taskId);
+         disposeResizeVeil();
++        if (isAppHandle(mWindowDecorViewHolder)) {
++            asAppHandle(mWindowDecorViewHolder).cancelAutoHideAnimation();
++        }
+         disposeStatusBarInputLayer();
+         if (canEnterDesktopMode(mContext) && isEducationEnabled()) {
+             notifyNoCaptionHandle();
+diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/viewholder/AppHandleViewHolder.kt b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/viewholder/AppHandleViewHolder.kt
+index 3f65d9318692..b4ceb7be5c5f 100644
+--- a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/viewholder/AppHandleViewHolder.kt
++++ b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/viewholder/AppHandleViewHolder.kt
+@@ -58,6 +58,8 @@ internal class AppHandleViewHolder(
+ 
+     companion object {
+         private const val CAPTION_HANDLE_ANIMATION_DURATION: Long = 100
++        private const val CAPTION_HANDLE_FADE_IN_DURATION: Long = 150
++        private const val CAPTION_HANDLE_FADE_OUT_DURATION: Long = 300
+     }
+ 
+     data class HandleData(
+@@ -78,6 +80,8 @@ internal class AppHandleViewHolder(
+     // above the status bar. The purpose of this View is to receive input intended for
+     // captionHandle.
+     private var statusBarInputLayer: AdditionalSystemViewContainer? = null
++    private var autoHideAnimator: ObjectAnimator? = null
++    private var autoHideTargetAlpha: Float = 1f
+ 
+     init {
+         captionView.setOnTouchListener(onCaptionTouchListener)
+@@ -271,4 +275,41 @@ internal class AppHandleViewHolder(
+             }
+         animator.start()
+     }
++
++    /**
++     * Animate or immediately set the auto-hide alpha on the parent caption container so it stays
++     * orthogonal to [captionHandle] alpha animations used by the handle menu.
++     */
++    fun setAutoHideAlpha(targetAlpha: Float, animate: Boolean) {
++        val clamped = targetAlpha.coerceIn(0f, 1f)
++        if (autoHideTargetAlpha == clamped &&
++            (autoHideAnimator == null || autoHideAnimator?.isRunning != true) &&
++            captionView.alpha == clamped
++        ) {
++            return
++        }
++        autoHideTargetAlpha = clamped
++        autoHideAnimator?.cancel()
++        autoHideAnimator = null
++        if (!animate || captionView.alpha == clamped) {
++            captionView.alpha = clamped
++            return
++        }
++        val durationMs = if (clamped > captionView.alpha) {
++            CAPTION_HANDLE_FADE_IN_DURATION
++        } else {
++            CAPTION_HANDLE_FADE_OUT_DURATION
++        }
++        autoHideAnimator =
++            ObjectAnimator.ofFloat(captionView, View.ALPHA, captionView.alpha, clamped).apply {
++                duration = durationMs
++                interpolator = Interpolators.FAST_OUT_SLOW_IN
++                start()
++            }
++    }
++
++    fun cancelAutoHideAnimation() {
++        autoHideAnimator?.cancel()
++        autoHideAnimator = null
++    }
+ }
+diff --git a/services/core/java/com/android/server/wm/DisplayPolicy.java b/services/core/java/com/android/server/wm/DisplayPolicy.java
+index 755bf277a7dd..6dd33065d8c2 100644
+--- a/services/core/java/com/android/server/wm/DisplayPolicy.java
++++ b/services/core/java/com/android/server/wm/DisplayPolicy.java
+@@ -76,6 +76,7 @@ import static com.android.server.wm.WindowManagerDebugConfig.TAG_WITH_CLASS_NAME
+ import static com.android.server.wm.WindowManagerDebugConfig.TAG_WM;
+ import static com.android.window.flags.Flags.enableFullyImmersiveInDesktop;
+ 
++import android.animation.ValueAnimator;
+ import android.annotation.NonNull;
+ import android.annotation.Nullable;
+ import android.annotation.Px;
+@@ -102,6 +103,7 @@ import android.os.SystemClock;
+ import android.os.SystemProperties;
+ import android.os.Trace;
+ import android.os.UserHandle;
++import android.provider.Settings;
+ import android.util.ArraySet;
+ import android.util.Slog;
+ import android.util.SparseArray;
+@@ -110,9 +112,12 @@ import android.view.InsetsFlags;
+ import android.view.InsetsFrameProvider;
+ import android.view.InsetsSource;
+ import android.view.InsetsState;
++import android.view.MotionEvent;
+ import android.view.Surface;
++import android.view.SurfaceControl;
+ import android.view.View;
+ import android.view.ViewDebug;
++import android.view.ViewTreeObserver;
+ import android.view.WindowInsets;
+ import android.view.WindowInsets.Type;
+ import android.view.WindowInsets.Type.InsetsType;
+@@ -120,6 +125,8 @@ import android.view.WindowLayout;
+ import android.view.WindowManager;
+ import android.view.WindowManager.LayoutParams;
+ import android.view.WindowManagerGlobal;
++import android.view.WindowManagerPolicyConstants;
++import android.view.animation.PathInterpolator;
+ import android.view.accessibility.AccessibilityManager;
+ import android.window.ClientWindowFrames;
+ 
+@@ -374,6 +381,26 @@ public class DisplayPolicy {
+     private static final int MSG_ENABLE_POINTER_LOCATION = 4;
+     private static final int MSG_DISABLE_POINTER_LOCATION = 5;
+ 
++    private static final String P8_AUTO_HIDE_HANDLE_BARS_KEY = "p8_auto_hide_handle_bars";
++    private static final long P8_NAV_BAR_AUTO_HIDE_DELAY_MS = 3000L;
++    private static final long P8_NAV_BAR_FADE_IN_DURATION_MS = 150L;
++    private static final long P8_NAV_BAR_FADE_OUT_DURATION_MS = 300L;
++
++    private volatile boolean mP8AutoHideNavBarEnabled = true;
++    private volatile int mP8NavigationMode = WindowManagerPolicyConstants.NAV_BAR_MODE_3BUTTON;
++    private volatile boolean mP8NavBarAutoHidden = false;
++    private boolean mP8LastNavBarHideEligible = false;
++    private boolean mP8NavBarPointerDown = false;
++    private float mP8NavBarAutoHideAlpha = 1f;
++    private ValueAnimator mP8NavBarAutoHideAnimator;
++    private final PathInterpolator mP8NavBarAutoHideInterpolator =
++            new PathInterpolator(0.4f, 0f, 0.2f, 1f);
++    private final SurfaceControl.Transaction mP8NavBarAutoHideTx =
++            new SurfaceControl.Transaction();
++    private final Runnable mP8NavBarAutoHideRunnable = this::hideNavBarAutoHideOnUiThread;
++    private final WindowManagerPolicyConstants.PointerEventListener mP8NavBarPointerListener =
++            this::onP8NavBarPointerEvent;
++
+     private final GestureNavigationSettingsObserver mGestureNavigationSettingsObserver;
+ 
+     private final WindowManagerInternal.AppTransitionListener mAppTransitionListener;
+@@ -408,6 +435,12 @@ public class DisplayPolicy {
+             resolver.registerContentObserver(LineageSettings.System.getUriFor(
+                     LineageSettings.System.FORCE_SHOW_NAVBAR), false, this,
+                     UserHandle.USER_ALL);
++            resolver.registerContentObserver(Settings.Secure.getUriFor(
++                    P8_AUTO_HIDE_HANDLE_BARS_KEY), false, this,
++                    UserHandle.USER_ALL);
++            resolver.registerContentObserver(Settings.Secure.getUriFor(
++                    Settings.Secure.NAVIGATION_MODE), false, this,
++                    UserHandle.USER_ALL);
+ 
+             updateSettings();
+         }
+@@ -685,6 +718,7 @@ public class DisplayPolicy {
+ 
+             // Register content observer only for main display
+             mSettingsObserver = new SettingsObserver(mHandler);
++            displayContent.registerPointerEventListener(mP8NavBarPointerListener);
+         } else {
+             mHasStatusBar = false;
+             mHasNavigationBar = mDisplayContent.isSystemDecorationsSupported();
+@@ -737,6 +771,14 @@ public class DisplayPolicy {
+         mForceNavbar = LineageSettings.System.getIntForUser(resolver,
+                 LineageSettings.System.FORCE_SHOW_NAVBAR, 0,
+                 UserHandle.USER_CURRENT) == 1;
++        mP8AutoHideNavBarEnabled = Settings.Secure.getIntForUser(resolver,
++                P8_AUTO_HIDE_HANDLE_BARS_KEY, 1,
++                UserHandle.USER_CURRENT) != 0;
++        mP8NavigationMode = Settings.Secure.getIntForUser(resolver,
++                Settings.Secure.NAVIGATION_MODE,
++                WindowManagerPolicyConstants.NAV_BAR_MODE_3BUTTON,
++                UserHandle.USER_CURRENT);
++        mHandler.post(this::onP8NavBarAutoHideSettingChangedOnUiThread);
+     }
+ 
+     private int getDisplayId() {
+@@ -911,10 +953,27 @@ public class DisplayPolicy {
+     /** It is called after {@link #finishScreenTurningOn}. This runs on PowerManager's thread. */
+     public void screenTurnedOn() {
+         onDisplaySwitchFinished();
++        if (mDisplayContent.isDefaultDisplay) {
++            mHandler.post(() -> {
++                mP8NavBarPointerDown = false;
++                showNavBarAutoHideOnUiThread(/* animate= */ false);
++                scheduleNavBarAutoHideOnUiThread();
++            });
++        }
+     }
+ 
+     /** It is called after {@link #screenTurningOn}. This runs on PowerManager's thread. */
+     public void screenTurnedOff(boolean acquireSleepToken) {
++        if (mDisplayContent.isDefaultDisplay) {
++            mHandler.post(() -> {
++                mP8NavBarPointerDown = false;
++                mHandler.removeCallbacks(mP8NavBarAutoHideRunnable);
++                if (mP8NavBarAutoHideAnimator != null) {
++                    mP8NavBarAutoHideAnimator.cancel();
++                    mP8NavBarAutoHideAnimator = null;
++                }
++            });
++        }
+         synchronized (mLock) {
+             if (acquireSleepToken) {
+                 mService.mRoot.mDisplayOffTokenAcquirer.acquire(mDisplayContent.mDisplayId);
+@@ -1172,6 +1231,16 @@ public class DisplayPolicy {
+                 break;
+             case TYPE_NAVIGATION_BAR:
+                 mNavigationBar = win;
++                if (mDisplayContent.isDefaultDisplay) {
++                    if (win.mWinAnimator != null) {
++                        win.mWinAnimator.mAutoHideAlpha = 1f;
++                    }
++                    mHandler.post(() -> {
++                        mP8NavBarAutoHidden = false;
++                        mP8NavBarAutoHideAlpha = 1f;
++                        scheduleNavBarAutoHideOnUiThread();
++                    });
++                }
+                 break;
+         }
+         if ((attrs.privateFlags & PRIVATE_FLAG_IMMERSIVE_CONFIRMATION_WINDOW) != 0) {
+@@ -1305,6 +1374,17 @@ public class DisplayPolicy {
+             mStatusBar = null;
+         } else if (mNavigationBar == win) {
+             mNavigationBar = null;
++            if (mDisplayContent.isDefaultDisplay) {
++                mHandler.post(() -> {
++                    mHandler.removeCallbacks(mP8NavBarAutoHideRunnable);
++                    if (mP8NavBarAutoHideAnimator != null) {
++                        mP8NavBarAutoHideAnimator.cancel();
++                        mP8NavBarAutoHideAnimator = null;
++                    }
++                    mP8NavBarAutoHidden = false;
++                    mP8NavBarAutoHideAlpha = 1f;
++                });
++            }
+         } else if (mNotificationShade == win) {
+             mNotificationShade = null;
+         }
+@@ -1740,6 +1820,19 @@ public class DisplayPolicy {
+         }
+ 
+         mService.mPolicy.setAllowLockscreenWhenOn(getDisplayId(), mAllowLockscreenWhenOn);
++
++        if (mDisplayContent.isDefaultDisplay) {
++            final boolean eligible = canAutoHideNavBarLocked();
++            if (mP8NavBarAutoHidden && !eligible) {
++                mHandler.post(() -> {
++                    mHandler.removeCallbacks(mP8NavBarAutoHideRunnable);
++                    showNavBarAutoHideOnUiThread(/* animate= */ true);
++                });
++            } else if (!mP8LastNavBarHideEligible && eligible && !mP8NavBarAutoHidden) {
++                mHandler.post(this::scheduleNavBarAutoHideOnUiThread);
++            }
++            mP8LastNavBarHideEligible = eligible;
++        }
+     }
+ 
+     boolean areTypesForciblyShownTransiently(@InsetsType int types) {
+@@ -1809,6 +1902,9 @@ public class DisplayPolicy {
+     public void switchUser() {
+         updateCurrentUserResources();
+         updateForceShowNavBarSettings();
++        if (mDisplayContent.isDefaultDisplay) {
++            updateSettings();
++        }
+     }
+ 
+     /**
+@@ -2922,6 +3018,11 @@ public class DisplayPolicy {
+             pw.print(prefix); pw.print("mNavigationBarCanMove="); pw.println(mNavigationBarCanMove);
+             pw.print(prefix); pw.print("mHasBottomNavigationBar=");
+             pw.println(mHasBottomNavigationBar);
++            pw.print(prefix); pw.print("mP8AutoHideNavBarEnabled=");
++            pw.print(mP8AutoHideNavBarEnabled);
++            pw.print(" mP8NavigationMode="); pw.print(mP8NavigationMode);
++            pw.print(" mP8NavBarAutoHidden="); pw.print(mP8NavBarAutoHidden);
++            pw.print(" mP8NavBarAutoHideAlpha="); pw.println(mP8NavBarAutoHideAlpha);
+         }
+         if (mLeftGestureHost != null) {
+             pw.print(prefix); pw.print("mLeftGestureHost="); pw.println(mLeftGestureHost);
+@@ -3074,6 +3175,186 @@ public class DisplayPolicy {
+         if (mService.mPointerLocationEnabled) {
+             setPointerLocationEnabled(false);
+         }
++        if (mDisplayContent.isDefaultDisplay) {
++            mDisplayContent.unregisterPointerEventListener(mP8NavBarPointerListener);
++            mHandler.post(() -> {
++                mHandler.removeCallbacks(mP8NavBarAutoHideRunnable);
++                if (mP8NavBarAutoHideAnimator != null) {
++                    mP8NavBarAutoHideAnimator.cancel();
++                    mP8NavBarAutoHideAnimator = null;
++                }
++            });
++        }
++    }
++
++    void onNavBarTouchableRegionChangedLw(WindowState win) {
++        if (!mDisplayContent.isDefaultDisplay || win != mNavigationBar) {
++            return;
++        }
++        if (!isNavBarStashedHandleOnlyLocked(win)) {
++            if (mP8NavBarAutoHidden || mP8NavBarAutoHideAlpha < 1f) {
++                mHandler.post(() -> {
++                    mHandler.removeCallbacks(mP8NavBarAutoHideRunnable);
++                    showNavBarAutoHideOnUiThread(/* animate= */ true);
++                });
++            }
++        } else if (mP8AutoHideNavBarEnabled
++                && mP8NavigationMode == WindowManagerPolicyConstants.NAV_BAR_MODE_GESTURAL) {
++            mHandler.post(this::scheduleNavBarAutoHideOnUiThread);
++        }
++    }
++
++    private void onP8NavBarPointerEvent(MotionEvent ev) {
++        if (!mP8AutoHideNavBarEnabled
++                || mP8NavigationMode != WindowManagerPolicyConstants.NAV_BAR_MODE_GESTURAL
++                || ev == null) {
++            return;
++        }
++        switch (ev.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++            case MotionEvent.ACTION_POINTER_DOWN:
++                mP8NavBarPointerDown = true;
++                mHandler.removeCallbacks(mP8NavBarAutoHideRunnable);
++                showNavBarAutoHideOnUiThread(/* animate= */ true);
++                break;
++            case MotionEvent.ACTION_MOVE:
++                if (!mP8NavBarPointerDown) {
++                    mP8NavBarPointerDown = true;
++                    mHandler.removeCallbacks(mP8NavBarAutoHideRunnable);
++                    showNavBarAutoHideOnUiThread(/* animate= */ true);
++                }
++                break;
++            case MotionEvent.ACTION_UP:
++            case MotionEvent.ACTION_CANCEL:
++                mP8NavBarPointerDown = false;
++                showNavBarAutoHideOnUiThread(/* animate= */ true);
++                scheduleNavBarAutoHideOnUiThread();
++                break;
++            case MotionEvent.ACTION_HOVER_ENTER:
++            case MotionEvent.ACTION_HOVER_MOVE:
++            case MotionEvent.ACTION_SCROLL:
++                showNavBarAutoHideOnUiThread(/* animate= */ true);
++                scheduleNavBarAutoHideOnUiThread();
++                break;
++            case MotionEvent.ACTION_HOVER_EXIT:
++                scheduleNavBarAutoHideOnUiThread();
++                break;
++            default:
++                break;
++        }
++    }
++
++    private void onP8NavBarAutoHideSettingChangedOnUiThread() {
++        mHandler.removeCallbacks(mP8NavBarAutoHideRunnable);
++        if (!mP8AutoHideNavBarEnabled
++                || mP8NavigationMode != WindowManagerPolicyConstants.NAV_BAR_MODE_GESTURAL) {
++            showNavBarAutoHideOnUiThread(/* animate= */ true);
++            return;
++        }
++        if (!mP8NavBarPointerDown) {
++            scheduleNavBarAutoHideOnUiThread();
++        }
++    }
++
++    private void scheduleNavBarAutoHideOnUiThread() {
++        mHandler.removeCallbacks(mP8NavBarAutoHideRunnable);
++        if (mP8AutoHideNavBarEnabled
++                && mP8NavigationMode == WindowManagerPolicyConstants.NAV_BAR_MODE_GESTURAL
++                && !mP8NavBarPointerDown) {
++            mHandler.postDelayed(mP8NavBarAutoHideRunnable, P8_NAV_BAR_AUTO_HIDE_DELAY_MS);
++        }
++    }
++
++    private void hideNavBarAutoHideOnUiThread() {
++        if (mP8NavBarPointerDown) {
++            return;
++        }
++        final boolean eligible;
++        synchronized (mLock) {
++            eligible = canAutoHideNavBarLocked();
++        }
++        if (!eligible) {
++            return;
++        }
++        mP8NavBarAutoHidden = true;
++        animateP8NavBarAutoHideAlphaOnUiThread(0f, /* animate= */ true);
++    }
++
++    private void showNavBarAutoHideOnUiThread(boolean animate) {
++        if (!mP8NavBarAutoHidden && mP8NavBarAutoHideAlpha == 1f
++                && (mP8NavBarAutoHideAnimator == null || !mP8NavBarAutoHideAnimator.isRunning())) {
++            return;
++        }
++        mP8NavBarAutoHidden = false;
++        animateP8NavBarAutoHideAlphaOnUiThread(1f, animate);
++    }
++
++    private void animateP8NavBarAutoHideAlphaOnUiThread(float targetAlpha, boolean animate) {
++        if (mP8NavBarAutoHideAnimator != null) {
++            mP8NavBarAutoHideAnimator.cancel();
++            mP8NavBarAutoHideAnimator = null;
++        }
++        if (!animate || Math.abs(mP8NavBarAutoHideAlpha - targetAlpha) < 0.001f) {
++            applyP8NavBarAutoHideAlpha(targetAlpha);
++            return;
++        }
++        final float startAlpha = mP8NavBarAutoHideAlpha;
++        final ValueAnimator animator = ValueAnimator.ofFloat(startAlpha, targetAlpha);
++        animator.setDuration(targetAlpha > startAlpha
++                ? P8_NAV_BAR_FADE_IN_DURATION_MS
++                : P8_NAV_BAR_FADE_OUT_DURATION_MS);
++        animator.setInterpolator(mP8NavBarAutoHideInterpolator);
++        animator.addUpdateListener(anim ->
++                applyP8NavBarAutoHideAlpha((Float) anim.getAnimatedValue()));
++        mP8NavBarAutoHideAnimator = animator;
++        animator.start();
++    }
++
++    private void applyP8NavBarAutoHideAlpha(float alpha) {
++        mP8NavBarAutoHideAlpha = alpha;
++        synchronized (mLock) {
++            final WindowState navBar = mNavigationBar;
++            if (navBar == null || navBar.mWinAnimator == null) {
++                return;
++            }
++            navBar.mWinAnimator.mAutoHideAlpha = alpha;
++            if (navBar.mWinAnimator.hasSurface() && navBar.isOnScreen()) {
++                final SurfaceControl sc = navBar.mWinAnimator.mSurfaceControl;
++                final float shownAlpha = navBar.mWinAnimator.mAlpha * alpha;
++                navBar.mWinAnimator.mShownAlpha = shownAlpha;
++                navBar.mWinAnimator.mLastAlpha = shownAlpha;
++                if (sc != null && sc.isValid()) {
++                    mP8NavBarAutoHideTx.setAlpha(sc, shownAlpha).apply();
++                }
++            }
++        }
++    }
++
++    private boolean isNavBarStashedHandleOnlyLocked(WindowState navBar) {
++        return navBar != null
++                && navBar.mTouchableInsets
++                        == ViewTreeObserver.InternalInsetsInfo.TOUCHABLE_INSETS_REGION
++                && navBar.mGivenTouchableRegion.isEmpty();
++    }
++
++    private boolean canAutoHideNavBarLocked() {
++        if (!mP8AutoHideNavBarEnabled
++                || mP8NavigationMode != WindowManagerPolicyConstants.NAV_BAR_MODE_GESTURAL
++                || !mAwake
++                || isKeyguardShowing()) {
++            return false;
++        }
++        if (mNotificationShade != null && mNotificationShade.isVisible()) {
++            return false;
++        }
++        final WindowState imeWin = mDisplayContent.mInputMethodWindow;
++        if (imeWin != null && imeWin.isVisible()) {
++            return false;
++        }
++        final WindowState navBar = mNavigationBar;
++        return navBar != null && navBar.isOnScreen()
++                && navBar.mWinAnimator != null && navBar.mWinAnimator.hasSurface()
++                && isNavBarStashedHandleOnlyLocked(navBar);
+     }
+ 
+     @VisibleForTesting
+diff --git a/services/core/java/com/android/server/wm/WindowManagerService.java b/services/core/java/com/android/server/wm/WindowManagerService.java
+index 8e2d27298bc5..d6130ca65e02 100644
+--- a/services/core/java/com/android/server/wm/WindowManagerService.java
++++ b/services/core/java/com/android/server/wm/WindowManagerService.java
+@@ -2224,6 +2224,10 @@ public class WindowManagerService extends IWindowManager.Stub
+                     }
+                     w.setDisplayLayoutNeeded();
+                     w.updateSourceFrame(w.getFrame());
++                    if (w.mAttrs.type == WindowManager.LayoutParams.TYPE_NAVIGATION_BAR) {
++                        w.getDisplayContent().getDisplayPolicy()
++                                .onNavBarTouchableRegionChangedLw(w);
++                    }
+                     mWindowPlacerLocked.performSurfacePlacement();
+                     w.getDisplayContent().getInputMonitor().updateInputWindowsLw(true);
+ 
+diff --git a/services/core/java/com/android/server/wm/WindowStateAnimator.java b/services/core/java/com/android/server/wm/WindowStateAnimator.java
+index 2363a572c3a1..a87e963285aa 100644
+--- a/services/core/java/com/android/server/wm/WindowStateAnimator.java
++++ b/services/core/java/com/android/server/wm/WindowStateAnimator.java
+@@ -111,6 +111,7 @@ class WindowStateAnimator {
+     float mShownAlpha = 0;
+     float mAlpha = 0;
+     float mLastAlpha = 0;
++    float mAutoHideAlpha = 1f;
+ 
+     /**
+      * This is rectangle of the window's surface that is not covered by
+@@ -435,7 +436,7 @@ class WindowStateAnimator {
+                     + " not attached, mAlpha=" + mAlpha);
+         }
+ 
+-        mShownAlpha = mAlpha;
++        mShownAlpha = mAlpha * mAutoHideAlpha;
+     }
+ 
+     void prepareSurfaceLocked(SurfaceControl.Transaction t) {
+@@ -685,9 +686,10 @@ class WindowStateAnimator {
+             pw.println();
+         }
+ 
+-        if (mShownAlpha != 1 || mAlpha != 1 || mLastAlpha != 1) {
++        if (mShownAlpha != 1 || mAlpha != 1 || mLastAlpha != 1 || mAutoHideAlpha != 1) {
+             pw.print(prefix); pw.print("mShownAlpha="); pw.print(mShownAlpha);
+                     pw.print(" mAlpha="); pw.print(mAlpha);
++                    pw.print(" mAutoHideAlpha="); pw.print(mAutoHideAlpha);
+                     pw.print(" mLastAlpha="); pw.println(mLastAlpha);
+         }
+         if (mWin.mGlobalScale != 1) {
+-- 
+2.53.0
+
