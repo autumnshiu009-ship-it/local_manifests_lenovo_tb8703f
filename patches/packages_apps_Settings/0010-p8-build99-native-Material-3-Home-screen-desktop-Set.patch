@@ -1,0 +1,2185 @@
+From a1f5bc261d2cf630abf65a4fab8600cdc7e7019a Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 26 Dec 2026 02:48:25 +0800
+Subject: [PATCH] p8-build99: native Material 3 Home screen & desktop Settings
+ replacing legacy launcher UI
+
+Change-Id: Id35425a18bd516db12b33c954308ac35b735c670
+---
+ AndroidManifest.xml                           |   14 +
+ res/values-zh-rCN/p8_display_strings.xml      |  201 +++
+ res/values/menu_keys.xml                      |    1 +
+ res/values/p8_display_strings.xml             |  235 +++
+ res/xml/top_level_settings.xml                |   11 +
+ res/xml/top_level_settings_v2.xml             |   11 +
+ src/com/android/settings/Settings.java        |    2 +
+ .../core/gateway/SettingsGateway.java         |   11 +
+ ...utoHideHandleBarsPreferenceController.java | 1547 +++++++++++++++++
+ 9 files changed, 2033 insertions(+)
+
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index b0ae7c8f310..0cc4c6322ec 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -192,6 +192,20 @@
+             android:label="@string/p8_dolby_app_name"
+             android:theme="@style/Theme.P8Dolby" />
+ 
++        <activity
++            android:name="Settings$P8LauncherSettingsActivity"
++            android:exported="true"
++            android:icon="@drawable/ic_homepage_display"
++            android:label="@string/p8_launcher_settings_title">
++            <intent-filter>
++                <action android:name="org.p8.launcher.action.SETTINGS" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
++            <meta-data
++                android:name="com.android.settings.FRAGMENT_CLASS"
++                android:value="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController$LauncherSettingsFragment" />
++        </activity>
++
+         <activity-alias
+             android:name=".p8.P8DolbySettingsAlias"
+             android:exported="true"
+diff --git a/res/values-zh-rCN/p8_display_strings.xml b/res/values-zh-rCN/p8_display_strings.xml
+index b4a0677050b..27be1c4f2ee 100644
+--- a/res/values-zh-rCN/p8_display_strings.xml
++++ b/res/values-zh-rCN/p8_display_strings.xml
+@@ -27,4 +27,205 @@
+     <string name="p8_display_stop_done">已停止 %1$s</string>
+     <string name="p8_display_stop_failed">停止应用失败</string>
+     <string name="p8_display_update_failed">保存设置失败</string>
++
++    <!-- 联想 P8 原生「桌面与主屏幕」系统设置（完全替换原桌面独立设置） -->
++    <string name="p8_launcher_settings_title">桌面与主屏幕</string>
++    <string name="p8_launcher_settings_summary">布局、图标、Dock 栏、应用抽屉、手势与最近任务</string>
++    <string name="keywords_p8_launcher_settings">桌面, 主屏幕, 启动器, 网格, 图标包, 主题图标, 图标形状, Dock, 任务栏, 应用抽屉, 隐藏应用, 文件夹, 资讯一览, 手势, 双击息屏, 最近任务, 壁纸缩放, 动画速度</string>
++    <string name="p8_launcher_intro">主屏幕布局、图标风格、Dock 栏、应用抽屉、桌面手势与最近任务已全部原生移植至系统设置，所有修改实时生效。</string>
++
++    <!-- 分组标题 -->
++    <string name="p8_launcher_cat_appearance">主屏幕与外观</string>
++    <string name="p8_launcher_cat_gestures">手势、导航与多任务</string>
++    <string name="p8_launcher_cat_performance">桌面渲染与流畅度</string>
++    <string name="p8_launcher_cat_more">备份与默认桌面</string>
++
++    <!-- 子页面入口标题与摘要 -->
++    <string name="p8_launcher_home_screen_title">主屏幕布局</string>
++    <string name="p8_launcher_home_screen_summary">桌面网格行列、旋转、锁定布局、图标标签、小部件与壁纸</string>
++    <string name="p8_launcher_icons_title">图标与主题外观</string>
++    <string name="p8_launcher_icons_summary">图标包、莫奈主题图标、图标形状、深浅主题与通知计数</string>
++    <string name="p8_launcher_dock_title">Dock 栏与任务栏</string>
++    <string name="p8_launcher_dock_summary">底栏图标数量、搜索栏、背景透明度与平板底部任务栏</string>
++    <string name="p8_launcher_app_drawer_title">应用抽屉</string>
++    <string name="p8_launcher_app_drawer_summary">抽屉列数、图标大小、不透明度、搜索栏与隐藏应用</string>
++    <string name="p8_launcher_hidden_apps_title">隐藏的应用</string>
++    <string name="p8_launcher_hidden_apps_summary">选择要在应用抽屉中隐藏的应用</string>
++    <string name="p8_launcher_hidden_apps_count">已隐藏 %1$d 个应用</string>
++    <string name="p8_launcher_folders_title">文件夹</string>
++    <string name="p8_launcher_folders_summary">文件夹列数、标签显示与背景不透明度</string>
++    <string name="p8_launcher_smartspace_title">资讯一览</string>
++    <string name="p8_launcher_smartspace_summary">主屏顶部日期、时间、电池状态与正在播放组件</string>
++    <string name="p8_launcher_gestures_title">桌面手势</string>
++    <string name="p8_launcher_gestures_summary">双击息屏、单指与双指上下滑手势（免无障碍权限）</string>
++    <string name="p8_launcher_recents_title">最近任务界面</string>
++    <string name="p8_launcher_recents_summary">多任务背景透明度、全部清除按钮与快捷操作</string>
++    <string name="p8_launcher_system_nav_title">系统导航方式</string>
++    <string name="p8_launcher_system_nav_summary">在全面屏手势导航与三键导航之间切换</string>
++
++    <!-- 主屏幕布局 -->
++    <string name="p8_lc_cat_grid">网格与交互</string>
++    <string name="p8_lc_cat_icons_labels">图标与标签</string>
++    <string name="p8_lc_cat_status_widgets">状态栏、壁纸与小部件</string>
++    <string name="p8_lc_workspace_rows">桌面行数</string>
++    <string name="p8_lc_workspace_cols">桌面列数</string>
++    <string name="p8_lc_allow_rotation">允许主屏幕旋转</string>
++    <string name="p8_lc_allow_rotation_summary">随平板横竖屏方向自动旋转主屏幕</string>
++    <string name="p8_lc_lock_home">锁定桌面布局</string>
++    <string name="p8_lc_lock_home_summary">防止误触拖动、删除或修改桌面图标与小部件</string>
++    <string name="p8_lc_infinite_scroll">循环滚动桌面</string>
++    <string name="p8_lc_infinite_scroll_summary">在首页与末页之间无缝循环滑动</string>
++    <string name="p8_lc_add_new_apps">新应用自动添加到主屏幕</string>
++    <string name="p8_lc_add_new_apps_summary">安装新应用时自动在主屏幕创建图标</string>
++    <string name="p8_lc_home_labels">显示桌面图标标签</string>
++    <string name="p8_lc_home_icon_size">桌面图标大小</string>
++    <string name="p8_lc_home_label_size">标签字体大小</string>
++    <string name="p8_lc_wallpaper_scroll">启用壁纸滚动</string>
++    <string name="p8_lc_wallpaper_scroll_summary">左右切换桌面页面时同步横向平移壁纸</string>
++    <string name="p8_lc_show_status_bar">显示顶部状态栏</string>
++    <string name="p8_lc_dark_status_bar">深色状态栏图标</string>
++    <string name="p8_lc_top_shadow">顶部渐变阴影</string>
++    <string name="p8_lc_rounded_widgets">小部件圆角外观</string>
++    <string name="p8_lc_widget_overlap">允许小部件重叠</string>
++    <string name="p8_lc_widget_resize">强制自由调整小部件尺寸</string>
++    <string name="p8_lc_enable_feed">启用负一屏订阅源</string>
++    <string name="p8_lc_enable_feed_summary">在主屏幕第一页向右滑动打开订阅源页面</string>
++
++    <!-- 图标与主题 -->
++    <string name="p8_lc_icon_pack">图标包</string>
++    <string name="p8_lc_icon_pack_default">系统默认图标</string>
++    <string name="p8_lc_themed_icons">莫奈主题图标</string>
++    <string name="p8_lc_themed_off">关闭</string>
++    <string name="p8_lc_themed_home">仅主屏幕</string>
++    <string name="p8_lc_themed_both">主屏幕与应用抽屉</string>
++    <string name="p8_lc_icon_shape">图标形状</string>
++    <string name="p8_lc_launcher_theme">桌面深浅主题</string>
++    <string name="p8_lc_theme_system">跟随系统</string>
++    <string name="p8_lc_theme_wallpaper">跟随壁纸</string>
++    <string name="p8_lc_theme_light">浅色</string>
++    <string name="p8_lc_theme_dark">深色</string>
++    <string name="p8_lc_notif_count">通知圆点显示未读数</string>
++    <string name="p8_lc_notif_count_summary">在应用图标角标上直接显示未读通知数量</string>
++
++    <!-- Dock 栏与任务栏 -->
++    <string name="p8_lc_show_dock">显示 Dock 栏</string>
++    <string name="p8_lc_dock_cols">Dock 栏图标数量</string>
++    <string name="p8_lc_dock_rows">Dock 栏行数</string>
++    <string name="p8_lc_dock_labels">显示 Dock 栏图标标签</string>
++    <string name="p8_lc_dock_search">显示 Dock 栏搜索栏</string>
++    <string name="p8_lc_dock_search_themed">搜索栏跟随主题取色</string>
++    <string name="p8_lc_dock_bg">显示 Dock 栏背景卡片</string>
++    <string name="p8_lc_dock_bg_alpha">Dock 栏背景透明度</string>
++    <string name="p8_lc_tablet_taskbar">平板底部悬浮任务栏 (Taskbar)</string>
++    <string name="p8_lc_tablet_taskbar_summary_off">已关闭（推荐）：移除重复任务栏渲染窗口并释放 1 条硬件合成管线，大幅提升 90 Hz 桌面与手势流畅度</string>
++    <string name="p8_lc_tablet_taskbar_summary_on">已开启：在底部显示大屏独立任务栏（会多占 1 条硬件合成管线与渲染开销）</string>
++
++    <!-- 应用抽屉 -->
++    <string name="p8_lc_drawer_cols">抽屉列数</string>
++    <string name="p8_lc_drawer_icon_size">抽屉图标大小</string>
++    <string name="p8_lc_drawer_row_height">抽屉行高缩放</string>
++    <string name="p8_lc_drawer_labels">显示应用名称</string>
++    <string name="p8_lc_drawer_two_line">允许双行应用名称</string>
++    <string name="p8_lc_drawer_opacity">抽屉背景不透明度</string>
++    <string name="p8_lc_drawer_hide_search">隐藏抽屉顶部搜索栏</string>
++    <string name="p8_lc_drawer_auto_kb">打开抽屉自动弹出键盘</string>
++    <string name="p8_lc_drawer_fuzzy">启用模糊搜索</string>
++    <string name="p8_lc_drawer_remember_pos">记住上次滚动位置</string>
++    <string name="p8_lc_drawer_scrollbar">显示右侧快速滚动条</string>
++    <string name="p8_lc_drawer_suggestions">抽屉顶部显示建议应用</string>
++    <string name="p8_lc_hidden_apps_intro">勾选的应用将从应用抽屉中隐藏，修改后立即生效。</string>
++
++    <!-- 文件夹 -->
++    <string name="p8_lc_folder_cols">文件夹列数</string>
++    <string name="p8_lc_folder_labels">显示文件夹内图标标签</string>
++    <string name="p8_lc_folder_preview_alpha">文件夹预览背景不透明度</string>
++    <string name="p8_lc_folder_bg_alpha">文件夹展开背景不透明度</string>
++    <string name="p8_lc_folder_hide_apps">抽屉中隐藏已归入文件夹的应用</string>
++
++    <!-- 资讯一览 -->
++    <string name="p8_lc_ss_enable">启用顶部资讯一览</string>
++    <string name="p8_lc_ss_date">显示日期</string>
++    <string name="p8_lc_ss_time">显示时间</string>
++    <string name="p8_lc_ss_battery">显示电池与充电状态</string>
++    <string name="p8_lc_ss_torch">显示手电筒开启提醒</string>
++    <string name="p8_lc_ss_now_playing">显示正在播放媒体</string>
++
++    <!-- 桌面手势 -->
++    <string name="p8_lc_gest_intro">配置主屏幕触控手势。双击息屏通过系统原生接口触发，无需开启无障碍服务或设备管理器。</string>
++    <string name="p8_lc_gest_double_tap">双击主屏幕空白处</string>
++    <string name="p8_lc_gest_swipe_up">单指上滑</string>
++    <string name="p8_lc_gest_swipe_down">单指下滑</string>
++    <string name="p8_lc_gest_2f_up">双指上滑</string>
++    <string name="p8_lc_gest_2f_down">双指下滑</string>
++    <string name="p8_lc_gest_home_press">在主屏幕按主页键</string>
++
++    <!-- 最近任务 -->
++    <string name="p8_lc_recents_translucent">半透明最近任务背景</string>
++    <string name="p8_lc_recents_alpha">最近任务背景不透明度</string>
++    <string name="p8_lc_recents_clear_all">底部显示「全部清除」按钮</string>
++    <string name="p8_lc_recents_screenshot">显示快捷截图按钮</string>
++    <string name="p8_lc_recents_share">显示快捷分享按钮</string>
++    <string name="p8_lc_recents_lock">显示应用锁定按钮</string>
++
++    <!-- 桌面渲染与流畅度（仅保留桌面相关，移除无关显示分辨率/刷新率） -->
++    <string name="p8_launcher_wallpaper_zoom_title">壁纸缩放动画</string>
++    <string name="p8_launcher_wallpaper_zoom_summary_off">已关闭（推荐）：跳过逐帧壁纸缩放与同步 IPC，更流畅省电</string>
++    <string name="p8_launcher_wallpaper_zoom_summary_on">已开启：打开抽屉与多任务时启用 1.1× 壁纸平滑缩放</string>
++    <string name="p8_lc_wallpaper_blur">桌面壁纸模糊效果</string>
++    <string name="p8_lc_wallpaper_blur_summary">建议保持关闭，避免 Adreno 506 产生额外模糊渲染开销</string>
++    <string name="p8_launcher_anim_scale_title">过渡动画速度</string>
++    <string name="p8_launcher_anim_scale_off">关闭动画（最快）</string>
++    <string name="p8_launcher_anim_scale_fast">0.5×（流畅，推荐）</string>
++    <string name="p8_launcher_anim_scale_normal">1.0×（标准）</string>
++    <string name="p8_launcher_anim_scale_custom">自定义（%1$s×）</string>
++    <string name="p8_launcher_engine_status_title">桌面渲染与 AOT 引擎状态</string>
++    <string name="p8_launcher_engine_status_format">壁纸方向预旋转：自动启用（横屏 0 Rotator 直出）\n桌面 AOT：%1$s · 任务栏：%2$s · 点击刷新</string>
++    <string name="p8_launcher_engine_status_refreshed">桌面引擎状态已刷新</string>
++    <string name="p8_launcher_engine_aot_speed">speed（全量原生机器码）</string>
++    <string name="p8_launcher_engine_aot_other">%1$s</string>
++    <string name="p8_launcher_engine_aot_unknown">未知</string>
++    <string name="p8_lc_taskbar_off_short">已关闭（3 层 SDE 直出）</string>
++    <string name="p8_lc_taskbar_on_short">已开启</string>
++
++    <!-- 备份与默认桌面 -->
++    <string name="p8_launcher_backup_export_title">导出桌面设置备份</string>
++    <string name="p8_launcher_backup_export_summary">将当前所有桌面偏好保存为 JSON 备份文件</string>
++    <string name="p8_launcher_backup_import_title">恢复桌面设置备份</string>
++    <string name="p8_launcher_backup_import_summary">从已保存的 JSON 备份恢复桌面配置并重载</string>
++    <string name="p8_launcher_backup_saved">桌面设置备份已保存</string>
++    <string name="p8_launcher_backup_restored">桌面设置已恢复并重载</string>
++    <string name="p8_launcher_backup_failed">备份或恢复操作失败</string>
++    <string name="p8_launcher_reload_title">重新加载桌面</string>
++    <string name="p8_launcher_reload_summary">立即刷新桌面布局、图标与缓存</string>
++    <string name="p8_launcher_reloaded">桌面已重新加载</string>
++    <string name="p8_launcher_default_home_title">默认主屏幕应用</string>
++    <string name="p8_launcher_default_home_summary">选择默认桌面启动器</string>
++    <string name="p8_launcher_not_available">无法连接桌面设置服务</string>
++    <string name="p8_launcher_footer">提示：长按主屏幕空白处点击「启动器设置」也会直接打开此原生设置页，已完全取代原桌面独立设置界面。</string>
++
++    <!-- 中文选项数组 -->
++    <string-array name="p8_lc_gesture_entries">
++        <item>无操作</item>
++        <item>锁屏息屏</item>
++        <item>展开通知栏</item>
++        <item>打开快捷设置</item>
++        <item>打开应用抽屉</item>
++        <item>打开应用搜索</item>
++        <item>打开最近任务</item>
++        <item>打开搜索</item>
++        <item>打开语音助手</item>
++    </string-array>
++
++    <string-array name="p8_lc_icon_shape_entries">
++        <item>系统默认</item>
++        <item>圆形</item>
++        <item>方圆形</item>
++        <item>圆角方形</item>
++        <item>方形</item>
++        <item>泪滴形</item>
++        <item>圆柱形</item>
++        <item>鹅卵石</item>
++        <item>花朵形</item>
++        <item>拱形</item>
++    </string-array>
+ </resources>
+diff --git a/res/values/menu_keys.xml b/res/values/menu_keys.xml
+index 36fdb818c6c..fb6dc284ab8 100755
+--- a/res/values/menu_keys.xml
++++ b/res/values/menu_keys.xml
+@@ -27,6 +27,7 @@
+     <string name="menu_key_priority_modes" translatable="false">top_level_priority_modes</string>
+     <string name="menu_key_display" translatable="false">top_level_display</string>
+     <string name="menu_key_wallpaper" translatable="false">top_level_wallpaper</string>
++    <string name="menu_key_p8_launcher" translatable="false">top_level_p8_launcher</string>
+     <string name="menu_key_accessibility" translatable="false">top_level_accessibility</string>
+     <string name="menu_key_safety_center" translatable="false">top_level_safety_center</string>
+     <string name="menu_key_security" translatable="false">top_level_security</string>
+diff --git a/res/values/p8_display_strings.xml b/res/values/p8_display_strings.xml
+index b3a3d443812..22364a5a5f7 100644
+--- a/res/values/p8_display_strings.xml
++++ b/res/values/p8_display_strings.xml
+@@ -27,4 +27,239 @@
+     <string name="p8_display_stop_done">Stopped %1$s</string>
+     <string name="p8_display_stop_failed">Failed to stop app</string>
+     <string name="p8_display_update_failed">Failed to save setting</string>
++
++    <!-- Lenovo P8 native Home screen & desktop settings (replaces legacy launcher settings UI) -->
++    <string name="p8_launcher_settings_title">Home screen &amp; desktop</string>
++    <string name="p8_launcher_settings_summary">Layout, icons, dock, drawer, gestures &amp; recents</string>
++    <string name="keywords_p8_launcher_settings">home screen, desktop, launcher, grid, icons, icon pack, themed icons, dock, taskbar, app drawer, hidden apps, folders, smartspace, gestures, double tap sleep, recents, wallpaper zoom, animation speed</string>
++    <string name="p8_launcher_intro">All home screen, icon, dock, app drawer, gesture, recents, and P8 desktop smoothness settings are integrated natively into System Settings.</string>
++
++    <!-- Categories -->
++    <string name="p8_launcher_cat_appearance">Home screen &amp; appearance</string>
++    <string name="p8_launcher_cat_gestures">Gestures, navigation &amp; recents</string>
++    <string name="p8_launcher_cat_performance">Desktop rendering &amp; smoothness</string>
++    <string name="p8_launcher_cat_more">Backup &amp; default home</string>
++
++    <!-- Subpage titles & summaries -->
++    <string name="p8_launcher_home_screen_title">Home screen layout</string>
++    <string name="p8_launcher_home_screen_summary">Grid size, rotation, lock layout, icon labels, widgets &amp; wallpaper</string>
++    <string name="p8_launcher_icons_title">Icons &amp; theme</string>
++    <string name="p8_launcher_icons_summary">Icon pack, themed icons, icon shape, theme &amp; notification dots</string>
++    <string name="p8_launcher_dock_title">Dock &amp; taskbar</string>
++    <string name="p8_launcher_dock_summary">Dock icons, search bar, background &amp; tablet taskbar</string>
++    <string name="p8_launcher_app_drawer_title">App drawer</string>
++    <string name="p8_launcher_app_drawer_summary">Columns, icon size, opacity, search &amp; hidden apps</string>
++    <string name="p8_launcher_hidden_apps_title">Hidden apps</string>
++    <string name="p8_launcher_hidden_apps_summary">Hide selected apps from the app drawer</string>
++    <string name="p8_launcher_hidden_apps_count">%1$d hidden</string>
++    <string name="p8_launcher_folders_title">Folders</string>
++    <string name="p8_launcher_folders_summary">Folder grid columns, labels &amp; background opacity</string>
++    <string name="p8_launcher_smartspace_title">At a Glance</string>
++    <string name="p8_launcher_smartspace_summary">Date, clock, battery status &amp; now playing on home screen</string>
++    <string name="p8_launcher_gestures_title">Desktop gestures</string>
++    <string name="p8_launcher_gestures_summary">Double-tap to sleep, 1-finger &amp; 2-finger swipe actions</string>
++    <string name="p8_launcher_recents_title">Recents overview</string>
++    <string name="p8_launcher_recents_summary">Background opacity, Clear All &amp; quick action buttons</string>
++    <string name="p8_launcher_system_nav_title">Navigation mode</string>
++    <string name="p8_launcher_system_nav_summary">Switch between gesture navigation and 3-button navigation</string>
++
++    <!-- Home layout options -->
++    <string name="p8_lc_cat_grid">Grid &amp; behavior</string>
++    <string name="p8_lc_cat_icons_labels">Icons &amp; labels</string>
++    <string name="p8_lc_cat_status_widgets">Status bar, wallpaper &amp; widgets</string>
++    <string name="p8_lc_workspace_rows">Desktop rows</string>
++    <string name="p8_lc_workspace_cols">Desktop columns</string>
++    <string name="p8_lc_allow_rotation">Allow home screen rotation</string>
++    <string name="p8_lc_allow_rotation_summary">Rotate home screen automatically with device orientation</string>
++    <string name="p8_lc_lock_home">Lock home screen layout</string>
++    <string name="p8_lc_lock_home_summary">Prevent accidental icon moves, removals, or edits</string>
++    <string name="p8_lc_infinite_scroll">Infinite scrolling</string>
++    <string name="p8_lc_infinite_scroll_summary">Loop continuously between the first and last home pages</string>
++    <string name="p8_lc_add_new_apps">Add new apps to home screen</string>
++    <string name="p8_lc_add_new_apps_summary">Automatically place icons for newly installed apps</string>
++    <string name="p8_lc_home_labels">Show icon labels</string>
++    <string name="p8_lc_home_icon_size">Icon size</string>
++    <string name="p8_lc_home_label_size">Label text size</string>
++    <string name="p8_lc_wallpaper_scroll">Wallpaper scrolling</string>
++    <string name="p8_lc_wallpaper_scroll_summary">Pan wallpaper horizontally when swiping between pages</string>
++    <string name="p8_lc_show_status_bar">Show status bar</string>
++    <string name="p8_lc_dark_status_bar">Dark status bar icons</string>
++    <string name="p8_lc_top_shadow">Top gradient shadow</string>
++    <string name="p8_lc_rounded_widgets">Rounded widget corners</string>
++    <string name="p8_lc_widget_overlap">Allow widget overlap</string>
++    <string name="p8_lc_widget_resize">Force free widget resizing</string>
++    <string name="p8_lc_enable_feed">Enable minus-one feed</string>
++    <string name="p8_lc_enable_feed_summary">Swipe right from the first page to open feed provider</string>
++
++    <!-- Icons & theme options -->
++    <string name="p8_lc_icon_pack">Icon pack</string>
++    <string name="p8_lc_icon_pack_default">System default</string>
++    <string name="p8_lc_themed_icons">Themed icons</string>
++    <string name="p8_lc_themed_off">Off</string>
++    <string name="p8_lc_themed_home">Home screen only</string>
++    <string name="p8_lc_themed_both">Home screen &amp; app drawer</string>
++    <string name="p8_lc_icon_shape">Icon shape</string>
++    <string name="p8_lc_launcher_theme">Desktop theme</string>
++    <string name="p8_lc_theme_system">Follow system</string>
++    <string name="p8_lc_theme_wallpaper">Follow wallpaper</string>
++    <string name="p8_lc_theme_light">Light</string>
++    <string name="p8_lc_theme_dark">Dark</string>
++    <string name="p8_lc_notif_count">Show notification count</string>
++    <string name="p8_lc_notif_count_summary">Display unread numbers on app icon badges</string>
++
++    <!-- Dock & taskbar options -->
++    <string name="p8_lc_show_dock">Show dock</string>
++    <string name="p8_lc_dock_cols">Dock icon count</string>
++    <string name="p8_lc_dock_rows">Dock rows</string>
++    <string name="p8_lc_dock_labels">Show dock icon labels</string>
++    <string name="p8_lc_dock_search">Show search bar in dock</string>
++    <string name="p8_lc_dock_search_themed">Themed dock search bar</string>
++    <string name="p8_lc_dock_bg">Show dock background</string>
++    <string name="p8_lc_dock_bg_alpha">Dock background transparency</string>
++    <string name="p8_lc_tablet_taskbar">Tablet floating taskbar</string>
++    <string name="p8_lc_tablet_taskbar_summary_off">Off (recommended): removes duplicate taskbar rendering window and frees 1 hardware composition pipe for smoother 90 Hz desktop</string>
++    <string name="p8_lc_tablet_taskbar_summary_on">On: shows Android large-screen taskbar at the bottom (uses 1 extra rendering window)</string>
++
++    <!-- App drawer options -->
++    <string name="p8_lc_drawer_cols">Drawer columns</string>
++    <string name="p8_lc_drawer_icon_size">Drawer icon size</string>
++    <string name="p8_lc_drawer_row_height">Drawer row height</string>
++    <string name="p8_lc_drawer_labels">Show app names</string>
++    <string name="p8_lc_drawer_two_line">Two-line app names</string>
++    <string name="p8_lc_drawer_opacity">Drawer background opacity</string>
++    <string name="p8_lc_drawer_hide_search">Hide drawer search bar</string>
++    <string name="p8_lc_drawer_auto_kb">Auto-show keyboard</string>
++    <string name="p8_lc_drawer_fuzzy">Fuzzy app search</string>
++    <string name="p8_lc_drawer_remember_pos">Remember scroll position</string>
++    <string name="p8_lc_drawer_scrollbar">Show fast scrollbar</string>
++    <string name="p8_lc_drawer_suggestions">Show suggested apps at top</string>
++    <string name="p8_lc_hidden_apps_intro">Checked apps are hidden from the app drawer. Changes apply immediately.</string>
++
++    <!-- Folders options -->
++    <string name="p8_lc_folder_cols">Folder columns</string>
++    <string name="p8_lc_folder_labels">Show labels inside folders</string>
++    <string name="p8_lc_folder_preview_alpha">Folder preview background opacity</string>
++    <string name="p8_lc_folder_bg_alpha">Open folder background opacity</string>
++    <string name="p8_lc_folder_hide_apps">Hide folder apps in drawer</string>
++
++    <!-- Smartspace options -->
++    <string name="p8_lc_ss_enable">Enable At a Glance</string>
++    <string name="p8_lc_ss_date">Show date</string>
++    <string name="p8_lc_ss_time">Show clock</string>
++    <string name="p8_lc_ss_battery">Show battery &amp; charging status</string>
++    <string name="p8_lc_ss_torch">Show flashlight active reminder</string>
++    <string name="p8_lc_ss_now_playing">Show now playing media</string>
++
++    <!-- Gestures options -->
++    <string name="p8_lc_gest_intro">Configure desktop touch actions. Double-tap to sleep uses native SystemUI sleep injection (no Accessibility Service or Device Admin needed).</string>
++    <string name="p8_lc_gest_double_tap">Double-tap home screen</string>
++    <string name="p8_lc_gest_swipe_up">Swipe up</string>
++    <string name="p8_lc_gest_swipe_down">Swipe down</string>
++    <string name="p8_lc_gest_2f_up">Two-finger swipe up</string>
++    <string name="p8_lc_gest_2f_down">Two-finger swipe down</string>
++    <string name="p8_lc_gest_home_press">Home button on home screen</string>
++
++    <!-- Recents options -->
++    <string name="p8_lc_recents_translucent">Translucent recents background</string>
++    <string name="p8_lc_recents_alpha">Recents background opacity</string>
++    <string name="p8_lc_recents_clear_all">Show Clear All action button</string>
++    <string name="p8_lc_recents_screenshot">Show Screenshot button</string>
++    <string name="p8_lc_recents_share">Show Share button</string>
++    <string name="p8_lc_recents_lock">Show Lock App button</string>
++
++    <!-- Desktop performance & rendering (strictly desktop-focused, no display resolution/refresh!) -->
++    <string name="p8_launcher_wallpaper_zoom_title">Wallpaper zoom animation</string>
++    <string name="p8_launcher_wallpaper_zoom_summary_off">Off (recommended): skips per-frame wallpaper scaling &amp; Binder IPC for maximum 90 Hz smoothness</string>
++    <string name="p8_launcher_wallpaper_zoom_summary_on">On: zooms wallpaper smoothly when opening app drawer or recents</string>
++    <string name="p8_lc_wallpaper_blur">Wallpaper blur effect</string>
++    <string name="p8_lc_wallpaper_blur_summary">Off (recommended): avoids extra GPU blur passes on Adreno 506</string>
++    <string name="p8_launcher_anim_scale_title">Transition animation speed</string>
++    <string name="p8_launcher_anim_scale_off">Off (fastest)</string>
++    <string name="p8_launcher_anim_scale_fast">0.5x (smooth, recommended)</string>
++    <string name="p8_launcher_anim_scale_normal">1.0x (standard)</string>
++    <string name="p8_launcher_anim_scale_custom">Custom (%1$sx)</string>
++    <string name="p8_launcher_engine_status_title">Desktop rendering &amp; AOT status</string>
++    <string name="p8_launcher_engine_status_format">Wallpaper pre-rotation: Auto (0-rotator SDE)\nLauncher AOT: %1$s · Taskbar: %2$s · Tap to refresh</string>
++    <string name="p8_launcher_engine_status_refreshed">Desktop status refreshed</string>
++    <string name="p8_launcher_engine_aot_speed">speed (native AOT)</string>
++    <string name="p8_launcher_engine_aot_other">%1$s</string>
++    <string name="p8_launcher_engine_aot_unknown">unknown</string>
++    <string name="p8_lc_taskbar_off_short">Off (3-layer SDE)</string>
++    <string name="p8_lc_taskbar_on_short">On</string>
++
++    <!-- Backup & default home -->
++    <string name="p8_launcher_backup_export_title">Export desktop settings backup</string>
++    <string name="p8_launcher_backup_export_summary">Save all desktop preferences to a JSON backup file</string>
++    <string name="p8_launcher_backup_import_title">Restore desktop settings backup</string>
++    <string name="p8_launcher_backup_import_summary">Restore desktop preferences from a saved backup file</string>
++    <string name="p8_launcher_backup_saved">Desktop settings backup saved</string>
++    <string name="p8_launcher_backup_restored">Desktop settings restored and reloaded</string>
++    <string name="p8_launcher_backup_failed">Backup operation failed</string>
++    <string name="p8_launcher_reload_title">Reload desktop</string>
++    <string name="p8_launcher_reload_summary">Immediately reload desktop layout, icons, and cache</string>
++    <string name="p8_launcher_reloaded">Desktop reloaded</string>
++    <string name="p8_launcher_default_home_title">Default home app</string>
++    <string name="p8_launcher_default_home_summary">Choose which launcher handles the home screen</string>
++    <string name="p8_launcher_not_available">Desktop settings bridge is unavailable</string>
++    <string name="p8_launcher_footer">Tip: Long-pressing empty workspace also opens this native settings page directly. Legacy launcher settings have been fully replaced.</string>
++
++    <!-- Option arrays -->
++    <string-array name="p8_launcher_anim_scale_entries">
++        <item>@string/p8_launcher_anim_scale_off</item>
++        <item>@string/p8_launcher_anim_scale_fast</item>
++        <item>@string/p8_launcher_anim_scale_normal</item>
++    </string-array>
++    <string-array name="p8_launcher_anim_scale_values" translatable="false">
++        <item>0</item>
++        <item>0.5</item>
++        <item>1</item>
++    </string-array>
++
++    <string-array name="p8_lc_gesture_entries">
++        <item>None</item>
++        <item>Sleep / Lock screen</item>
++        <item>Open notifications</item>
++        <item>Open Quick Settings</item>
++        <item>Open app drawer</item>
++        <item>Open app search</item>
++        <item>Open Recents</item>
++        <item>Open search</item>
++        <item>Open voice assistant</item>
++    </string-array>
++    <string-array name="p8_lc_gesture_values" translatable="false">
++        <item>NoOp</item>
++        <item>Sleep</item>
++        <item>OpenNotifications</item>
++        <item>OpenQuickSettings</item>
++        <item>OpenAppDrawer</item>
++        <item>OpenAppSearch</item>
++        <item>Recents</item>
++        <item>OpenSearch</item>
++        <item>OpenAssistant</item>
++    </string-array>
++
++    <string-array name="p8_lc_icon_shape_entries">
++        <item>System default</item>
++        <item>Circle</item>
++        <item>Squircle</item>
++        <item>Rounded square</item>
++        <item>Square</item>
++        <item>Teardrop</item>
++        <item>Cylinder</item>
++        <item>Pebble</item>
++        <item>Flower</item>
++        <item>Arch</item>
++    </string-array>
++    <string-array name="p8_lc_icon_shape_values" translatable="false">
++        <item>system</item>
++        <item>circle</item>
++        <item>squircle</item>
++        <item>roundedSquare</item>
++        <item>square</item>
++        <item>teardrop</item>
++        <item>cylinder</item>
++        <item>pebble</item>
++        <item>flower</item>
++        <item>arch</item>
++    </string-array>
+ </resources>
+diff --git a/res/xml/top_level_settings.xml b/res/xml/top_level_settings.xml
+index 44fe7fcc3d3..9bc657953c2 100644
+--- a/res/xml/top_level_settings.xml
++++ b/res/xml/top_level_settings.xml
+@@ -127,6 +127,17 @@
+         settings:highlightableMenuKey="@string/menu_key_wallpaper"
+         settings:controller="com.android.settings.display.TopLevelWallpaperPreferenceController"/>
+ 
++    <com.android.settings.widget.HomepagePreference
++        android:fragment="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController$LauncherSettingsFragment"
++        android:icon="@drawable/ic_apps_alt"
++        android:key="top_level_p8_launcher"
++        android:order="-65"
++        android:title="@string/p8_launcher_settings_title"
++        android:summary="@string/p8_launcher_settings_summary"
++        settings:keywords="@string/keywords_p8_launcher_settings"
++        settings:highlightableMenuKey="@string/menu_key_p8_launcher"
++        settings:controller="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController$TopLevelLauncherController"/>
++
+     <com.android.settings.widget.HomepagePreference
+         android:fragment="com.android.settings.accessibility.AccessibilitySettings"
+         android:icon="@drawable/ic_settings_accessibility"
+diff --git a/res/xml/top_level_settings_v2.xml b/res/xml/top_level_settings_v2.xml
+index b1979531695..fdd5fd47227 100644
+--- a/res/xml/top_level_settings_v2.xml
++++ b/res/xml/top_level_settings_v2.xml
+@@ -115,6 +115,17 @@
+             android:summary="@string/wallpaper_dashboard_summary"
+             settings:highlightableMenuKey="@string/menu_key_wallpaper"
+             settings:controller="com.android.settings.display.TopLevelWallpaperPreferenceController"/>
++
++        <com.android.settings.widget.HomepagePreference
++            android:fragment="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController$LauncherSettingsFragment"
++            android:icon="@drawable/ic_apps_filled"
++            android:key="top_level_p8_launcher"
++            android:order="-5"
++            android:title="@string/p8_launcher_settings_title"
++            android:summary="@string/p8_launcher_settings_summary"
++            settings:keywords="@string/keywords_p8_launcher_settings"
++            settings:highlightableMenuKey="@string/menu_key_p8_launcher"
++            settings:controller="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController$TopLevelLauncherController"/>
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+diff --git a/src/com/android/settings/Settings.java b/src/com/android/settings/Settings.java
+index d0d590f1550..8a0489f3534 100644
+--- a/src/com/android/settings/Settings.java
++++ b/src/com/android/settings/Settings.java
+@@ -535,4 +535,6 @@ public class Settings extends SettingsActivity {
+     public static class HearingDevicesActivity extends SettingsActivity { /* empty */ }
+     public static class HearingDevicesPairingActivity extends SettingsActivity { /* empty */ }
+     public static class ContactsStorageSettingsActivity extends SettingsActivity { /* empty */ }
++    /** Exported host for Lenovo P8 native Home screen &amp; desktop settings. */
++    public static class P8LauncherSettingsActivity extends SettingsActivity { /* empty */ }
+ }
+diff --git a/src/com/android/settings/core/gateway/SettingsGateway.java b/src/com/android/settings/core/gateway/SettingsGateway.java
+index 8541c7a6e49..2528420ab8c 100644
+--- a/src/com/android/settings/core/gateway/SettingsGateway.java
++++ b/src/com/android/settings/core/gateway/SettingsGateway.java
+@@ -17,6 +17,7 @@
+ package com.android.settings.core.gateway;
+ 
+ import com.android.settings.DisplaySettings;
++import com.android.settings.p8.P8AutoHideHandleBarsPreferenceController;
+ import com.android.settings.IccLockSettings;
+ import com.android.settings.MainClear;
+ import com.android.settings.MainClearConfirm;
+@@ -244,6 +245,16 @@ public class SettingsGateway {
+             UserDictionaryList.class.getName(),
+             UserDictionarySettings.class.getName(),
+             DisplaySettings.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.LauncherSettingsFragment.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.HomeLayoutFragment.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.IconsAppearanceFragment.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.DockSettingsFragment.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.DrawerSettingsFragment.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.HiddenAppsFragment.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.FolderSettingsFragment.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.SmartspaceSettingsFragment.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.GesturesSettingsFragment.class.getName(),
++            P8AutoHideHandleBarsPreferenceController.RecentsSettingsFragment.class.getName(),
+             MyDeviceInfoFragment.class.getName(),
+             ModuleLicensesDashboard.class.getName(),
+             ManageApplications.class.getName(),
+diff --git a/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+index a463619bfbb..82ee3eec118 100644
+--- a/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
++++ b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+@@ -1,31 +1,70 @@
+ package com.android.settings.p8;
+ 
++import android.app.Activity;
++import android.app.settings.SettingsEnums;
+ import android.content.ContentResolver;
+ import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageManager;
+ import android.database.ContentObserver;
++import android.graphics.drawable.Drawable;
+ import android.net.Uri;
++import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.os.UserHandle;
+ import android.provider.Settings;
++import android.util.Log;
++import android.widget.Toast;
+ 
++import androidx.activity.result.ActivityResultLauncher;
++import androidx.activity.result.contract.ActivityResultContracts;
++import androidx.preference.CheckBoxPreference;
++import androidx.preference.ListPreference;
+ import androidx.preference.Preference;
++import androidx.preference.PreferenceCategory;
++import androidx.preference.PreferenceGroup;
+ import androidx.preference.PreferenceScreen;
++import androidx.preference.SwitchPreferenceCompat;
+ 
+ import com.android.settings.R;
++import com.android.settings.SettingsPreferenceFragment;
++import com.android.settings.core.BasePreferenceController;
+ import com.android.settings.core.TogglePreferenceController;
++import com.android.settings.gestures.SystemNavigationGestureSettings;
+ import com.android.settingslib.core.lifecycle.LifecycleObserver;
+ import com.android.settingslib.core.lifecycle.events.OnStart;
+ import com.android.settingslib.core.lifecycle.events.OnStop;
++import com.android.settingslib.widget.FooterPreference;
++import com.android.settingslib.widget.TopIntroPreference;
++
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
+ 
+ /**
+  * Controls automatic hiding of the top desktop-windowing handle and bottom gesture navigation bar
+  * after inactivity; touching the screen brings both bars back.
++ *
++ * Also hosts the Lenovo P8 native Material 3 Home screen &amp; desktop Settings hierarchy
++ * (completely replacing legacy Lawnchair Compose settings) in this existing source file so
++ * Settings builds incrementally without modifying Soong globs.
+  */
+ public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceController
+         implements LifecycleObserver, OnStart, OnStop {
+ 
+     public static final String SETTING_KEY = "p8_auto_hide_handle_bars";
++    public static final String SETTING_WALLPAPER_ZOOM = "p8_wallpaper_zoom_enabled";
++    public static final String SETTING_TABLET_TASKBAR = "p8_tablet_taskbar_enabled";
++    public static final String SETTING_LAUNCHER_AOT_STATUS = "p8_launcher_aot_status";
+     private static final int DEFAULT_ENABLED = 1;
+ 
+     private Preference mPreference;
+@@ -99,4 +138,1512 @@ public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceCo
+             mContentObserver = null;
+         }
+     }
++
++    /** Top-level Settings entry controller for Lenovo P8 native Home screen &amp; desktop. */
++    public static class TopLevelLauncherController extends BasePreferenceController {
++        public TopLevelLauncherController(Context context, String preferenceKey) {
++            super(context, preferenceKey);
++        }
++
++        @Override
++        public int getAvailabilityStatus() {
++            return AVAILABLE;
++        }
++    }
++
++    /**
++     * ContentProvider IPC client to Lawnchair's in-process P8BridgeHelper via
++     * {@code content://app.lawnchair.nightly.grid_control} (protected by WRITE_SECURE_SETTINGS).
++     */
++    static final class LauncherBridge {
++        private static final String TAG = "P8LauncherBridge";
++        private static final Uri BRIDGE_URI =
++                Uri.parse("content://app.lawnchair.nightly.grid_control");
++        private static final ExecutorService IO_EXEC = Executors.newSingleThreadExecutor();
++
++        private LauncherBridge() {}
++
++        static Bundle call(Context context, String method, String arg, Bundle extras) {
++            if (context == null) {
++                return null;
++            }
++            try {
++                return context.getContentResolver().call(BRIDGE_URI, method, arg, extras);
++            } catch (Throwable t) {
++                Log.w(TAG, "Bridge call failed: " + method, t);
++                return null;
++            }
++        }
++
++        static Bundle getAll(Context context) {
++            final Bundle res = call(context, "p8_get_all", null, null);
++            return (res != null && res.getBoolean("ok", false)) ? res : null;
++        }
++
++        static boolean setSpBool(Context context, String key, boolean value) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "bool");
++            b.putBoolean("value", value);
++            final Bundle res = call(context, "p8_set_sp", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static boolean setSpInt(Context context, String key, int value) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "int");
++            b.putInt("value", value);
++            final Bundle res = call(context, "p8_set_sp", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static boolean setSpFloat(Context context, String key, float value) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "float");
++            b.putFloat("value", value);
++            final Bundle res = call(context, "p8_set_sp", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static boolean setSpString(Context context, String key, String value) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "string");
++            b.putString("value", value != null ? value : "");
++            final Bundle res = call(context, "p8_set_sp", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static boolean setDsBool(Context context, String key, boolean value) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "bool");
++            b.putBoolean("value", value);
++            final Bundle res = call(context, "p8_set_ds", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static boolean setDsInt(Context context, String key, int value) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "int");
++            b.putInt("value", value);
++            final Bundle res = call(context, "p8_set_ds", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static boolean setDsFloat(Context context, String key, float value) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "float");
++            b.putFloat("value", value);
++            final Bundle res = call(context, "p8_set_ds", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static boolean setDsString(Context context, String key, String value) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "string");
++            b.putString("value", value != null ? value : "");
++            final Bundle res = call(context, "p8_set_ds", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static boolean setDsGesture(Context context, String key, String value) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "gesture");
++            b.putString("value", value != null ? value : "NoOp");
++            final Bundle res = call(context, "p8_set_ds", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static boolean setDsStringSet(Context context, String key, ArrayList<String> values) {
++            final Bundle b = new Bundle();
++            b.putString("key", key);
++            b.putString("type", "string_set");
++            b.putStringArrayList("value", values != null ? values : new ArrayList<>());
++            final Bundle res = call(context, "p8_set_ds", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static Bundle listIconPacks(Context context) {
++            final Bundle res = call(context, "p8_list_icon_packs", null, null);
++            return (res != null && res.getBoolean("ok", false)) ? res : null;
++        }
++
++        static Bundle listApps(Context context) {
++            final Bundle res = call(context, "p8_list_apps", null, null);
++            return (res != null && res.getBoolean("ok", false)) ? res : null;
++        }
++
++        static boolean reload(Context context, String mode) {
++            final Bundle res = call(context, "p8_reload", mode, null);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static String exportBackup(Context context) {
++            final Bundle res = call(context, "p8_export_backup", null, null);
++            return (res != null && res.getBoolean("ok", false)) ? res.getString("json") : null;
++        }
++
++        static boolean importBackup(Context context, String json) {
++            final Bundle b = new Bundle();
++            b.putString("json", json);
++            final Bundle res = call(context, "p8_import_backup", null, b);
++            return res != null && res.getBoolean("ok", false);
++        }
++
++        static void runIo(Runnable r) {
++            IO_EXEC.execute(r);
++        }
++    }
++
++    /** Shared base for all Lenovo P8 native desktop preference sub-pages. */
++    abstract static class BaseLauncherSubFragment extends SettingsPreferenceFragment {
++        protected final Handler mMainHandler = new Handler(Looper.getMainLooper());
++        protected Bundle mState;
++
++        @Override
++        public int getMetricsCategory() {
++            return SettingsEnums.DISPLAY;
++        }
++
++        protected abstract int getPageTitleRes();
++
++        protected abstract void buildPreferences(
++                Context context, PreferenceScreen screen, Bundle state);
++
++        @Override
++        public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
++            final Context context = getPreferenceManager().getContext();
++            final PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(context);
++            screen.setTitle(getPageTitleRes());
++            mState = LauncherBridge.getAll(context);
++            if (mState == null) {
++                mState = new Bundle();
++                Toast.makeText(
++                        context, R.string.p8_launcher_not_available, Toast.LENGTH_SHORT).show();
++            }
++            buildPreferences(context, screen, mState);
++            setPreferenceScreen(screen);
++        }
++
++        @Override
++        public void onStart() {
++            super.onStart();
++            if (getActivity() != null) {
++                getActivity().setTitle(getPageTitleRes());
++            }
++        }
++
++        @Override
++        public void onDestroy() {
++            mMainHandler.removeCallbacksAndMessages(null);
++            super.onDestroy();
++        }
++
++        protected static boolean getBool(Bundle s, String fullKey, boolean def) {
++            return s != null ? s.getBoolean(fullKey, def) : def;
++        }
++
++        protected static int getInt(Bundle s, String fullKey, int def) {
++            return s != null ? s.getInt(fullKey, def) : def;
++        }
++
++        protected static float getFloat(Bundle s, String fullKey, float def) {
++            return s != null ? s.getFloat(fullKey, def) : def;
++        }
++
++        protected static String getStr(Bundle s, String fullKey, String def) {
++            if (s == null) {
++                return def;
++            }
++            final String v = s.getString(fullKey);
++            return v != null ? v : def;
++        }
++
++        protected PreferenceCategory addCategory(
++                Context context, PreferenceScreen screen, String key, int titleRes) {
++            final PreferenceCategory cat = new PreferenceCategory(context);
++            cat.setKey(key);
++            cat.setTitle(titleRes);
++            screen.addPreference(cat);
++            return cat;
++        }
++
++        protected SwitchPreferenceCompat addSpSwitch(
++                Context context, PreferenceGroup parent, String spKey,
++                int titleRes, int summaryRes, boolean def) {
++            final SwitchPreferenceCompat pref = new SwitchPreferenceCompat(context);
++            pref.setKey("sp_" + spKey);
++            pref.setTitle(titleRes);
++            if (summaryRes != 0) {
++                pref.setSummary(summaryRes);
++            }
++            pref.setPersistent(false);
++            pref.setChecked(getBool(mState, "sp:" + spKey, def));
++            pref.setOnPreferenceChangeListener((p, newVal) -> {
++                final boolean checked = Boolean.TRUE.equals(newVal);
++                final boolean ok = LauncherBridge.setSpBool(context, spKey, checked);
++                if (!ok) {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            });
++            parent.addPreference(pref);
++            return pref;
++        }
++
++        protected SwitchPreferenceCompat addDsSwitch(
++                Context context, PreferenceGroup parent, String dsKey,
++                int titleRes, int summaryRes, boolean def) {
++            final SwitchPreferenceCompat pref = new SwitchPreferenceCompat(context);
++            pref.setKey("ds_" + dsKey);
++            pref.setTitle(titleRes);
++            if (summaryRes != 0) {
++                pref.setSummary(summaryRes);
++            }
++            pref.setPersistent(false);
++            pref.setChecked(getBool(mState, "ds:" + dsKey, def));
++            pref.setOnPreferenceChangeListener((p, newVal) -> {
++                final boolean checked = Boolean.TRUE.equals(newVal);
++                final boolean ok = LauncherBridge.setDsBool(context, dsKey, checked);
++                if (!ok) {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            });
++            parent.addPreference(pref);
++            return pref;
++        }
++
++        protected ListPreference addIntRangeList(
++                Context context, PreferenceGroup parent, boolean isDs, String key,
++                int titleRes, int min, int max, int step, String suffix, int def) {
++            final int count = ((max - min) / step) + 1;
++            final CharSequence[] entries = new CharSequence[count];
++            final CharSequence[] values = new CharSequence[count];
++            for (int i = 0; i < count; i++) {
++                final int v = min + i * step;
++                values[i] = String.valueOf(v);
++                entries[i] = suffix != null ? (v + suffix) : String.valueOf(v);
++            }
++            final int cur = getInt(mState, (isDs ? "ds:" : "sp:") + key, def);
++            final int snapped = snapInt(cur, min, max, step);
++            final ListPreference pref = new ListPreference(context);
++            pref.setKey((isDs ? "ds_" : "sp_") + key);
++            pref.setTitle(titleRes);
++            pref.setDialogTitle(titleRes);
++            pref.setEntries(entries);
++            pref.setEntryValues(values);
++            pref.setPersistent(false);
++            pref.setSummaryProvider(ListPreference.SimpleSummaryProvider.getInstance());
++            pref.setValue(String.valueOf(snapped));
++            pref.setOnPreferenceChangeListener((p, newVal) -> {
++                try {
++                    final int v = Integer.parseInt(String.valueOf(newVal));
++                    final boolean ok = isDs
++                            ? LauncherBridge.setDsInt(context, key, v)
++                            : LauncherBridge.setSpInt(context, key, v);
++                    if (!ok) {
++                        Toast.makeText(
++                                context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                                .show();
++                    }
++                    return ok;
++                } catch (NumberFormatException e) {
++                    return false;
++                }
++            });
++            parent.addPreference(pref);
++            return pref;
++        }
++
++        protected ListPreference addPercentFloatList(
++                Context context, PreferenceGroup parent, boolean isDs, String key,
++                int titleRes, int minPct, int maxPct, int stepPct, float def) {
++            final int count = ((maxPct - minPct) / stepPct) + 1;
++            final CharSequence[] entries = new CharSequence[count];
++            final CharSequence[] values = new CharSequence[count];
++            for (int i = 0; i < count; i++) {
++                final int pct = minPct + i * stepPct;
++                values[i] = String.valueOf(pct);
++                entries[i] = pct + "%";
++            }
++            final float curFloat = getFloat(mState, (isDs ? "ds:" : "sp:") + key, def);
++            final int curPct = Math.round(curFloat * 100f);
++            final int snappedPct = snapInt(curPct, minPct, maxPct, stepPct);
++            final ListPreference pref = new ListPreference(context);
++            pref.setKey((isDs ? "ds_" : "sp_") + key);
++            pref.setTitle(titleRes);
++            pref.setDialogTitle(titleRes);
++            pref.setEntries(entries);
++            pref.setEntryValues(values);
++            pref.setPersistent(false);
++            pref.setSummaryProvider(ListPreference.SimpleSummaryProvider.getInstance());
++            pref.setValue(String.valueOf(snappedPct));
++            pref.setOnPreferenceChangeListener((p, newVal) -> {
++                try {
++                    final int pct = Integer.parseInt(String.valueOf(newVal));
++                    final float fv = pct / 100f;
++                    final boolean ok = isDs
++                            ? LauncherBridge.setDsFloat(context, key, fv)
++                            : LauncherBridge.setSpFloat(context, key, fv);
++                    if (!ok) {
++                        Toast.makeText(
++                                context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                                .show();
++                    }
++                    return ok;
++                } catch (NumberFormatException e) {
++                    return false;
++                }
++            });
++            parent.addPreference(pref);
++            return pref;
++        }
++
++        protected static int snapInt(int val, int min, int max, int step) {
++            if (val <= min) {
++                return min;
++            }
++            if (val >= max) {
++                return max;
++            }
++            return min + Math.round((float) (val - min) / step) * step;
++        }
++
++        protected static void syncListSummary(ListPreference pref, String value) {
++            pref.setSummaryProvider(ListPreference.SimpleSummaryProvider.getInstance());
++            final int idx = pref.findIndexOfValue(value);
++            if (idx >= 0) {
++                pref.setValueIndex(idx);
++            } else if (pref.getEntries() != null && pref.getEntries().length > 0) {
++                pref.setValueIndex(0);
++            }
++        }
++    }
++
++    /**
++     * Root native Material 3 LineageOS Settings page for Lenovo P8 Home screen &amp; desktop.
++     * Completely replaces Lawnchair's legacy Compose PreferenceActivity.
++     */
++    public static class LauncherSettingsFragment extends SettingsPreferenceFragment
++            implements Preference.OnPreferenceChangeListener {
++        private static final String TAG = "P8LauncherSettings";
++
++        private static final String KEY_AUTO_HIDE_BARS = "p8_launcher_auto_hide_bars";
++        private static final String KEY_WALLPAPER_ZOOM = "p8_launcher_wallpaper_zoom";
++        private static final String KEY_WALLPAPER_BLUR = "p8_launcher_wallpaper_blur";
++        private static final String KEY_ANIM_SCALE = "p8_launcher_anim_scale";
++        private static final String KEY_ENGINE_STATUS = "p8_launcher_engine_status";
++
++        private final Handler mMainHandler = new Handler(Looper.getMainLooper());
++
++        private SwitchPreferenceCompat mAutoHideBarsPref;
++        private SwitchPreferenceCompat mWallpaperZoomPref;
++        private SwitchPreferenceCompat mWallpaperBlurPref;
++        private ListPreference mAnimScalePref;
++        private Preference mEngineStatusPref;
++        private ContentObserver mSettingsObserver;
++
++        private ActivityResultLauncher<Intent> mExportLauncher;
++        private ActivityResultLauncher<Intent> mImportLauncher;
++
++        public LauncherSettingsFragment() {}
++
++        @Override
++        public int getMetricsCategory() {
++            return SettingsEnums.DISPLAY;
++        }
++
++        @Override
++        public void onCreate(Bundle savedInstanceState) {
++            super.onCreate(savedInstanceState);
++            mExportLauncher = registerForActivityResult(
++                    new ActivityResultContracts.StartActivityForResult(),
++                    result -> {
++                        if (result.getResultCode() == Activity.RESULT_OK
++                                && result.getData() != null
++                                && result.getData().getData() != null) {
++                            handleExportToUri(result.getData().getData());
++                        }
++                    });
++            mImportLauncher = registerForActivityResult(
++                    new ActivityResultContracts.StartActivityForResult(),
++                    result -> {
++                        if (result.getResultCode() == Activity.RESULT_OK
++                                && result.getData() != null
++                                && result.getData().getData() != null) {
++                            handleImportFromUri(result.getData().getData());
++                        }
++                    });
++        }
++
++        @Override
++        public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
++            final Context context = getPreferenceManager().getContext();
++            final PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(context);
++            screen.setKey("p8_launcher_settings_screen");
++            screen.setTitle(R.string.p8_launcher_settings_title);
++
++            final TopIntroPreference intro = new TopIntroPreference(context);
++            intro.setKey("p8_launcher_intro");
++            intro.setTitle(R.string.p8_launcher_intro);
++            intro.setSelectable(false);
++            screen.addPreference(intro);
++
++            // Category 1: Home screen & appearance (all native sub-pages)
++            final PreferenceCategory catAppearance = new PreferenceCategory(context);
++            catAppearance.setKey("p8_launcher_cat_appearance");
++            catAppearance.setTitle(R.string.p8_launcher_cat_appearance);
++            screen.addPreference(catAppearance);
++
++            addSubpagePref(context, catAppearance, "p8_launcher_home_screen",
++                    R.string.p8_launcher_home_screen_title,
++                    R.string.p8_launcher_home_screen_summary,
++                    HomeLayoutFragment.class.getName());
++            addSubpagePref(context, catAppearance, "p8_launcher_icons",
++                    R.string.p8_launcher_icons_title,
++                    R.string.p8_launcher_icons_summary,
++                    IconsAppearanceFragment.class.getName());
++            addSubpagePref(context, catAppearance, "p8_launcher_dock",
++                    R.string.p8_launcher_dock_title,
++                    R.string.p8_launcher_dock_summary,
++                    DockSettingsFragment.class.getName());
++            addSubpagePref(context, catAppearance, "p8_launcher_app_drawer",
++                    R.string.p8_launcher_app_drawer_title,
++                    R.string.p8_launcher_app_drawer_summary,
++                    DrawerSettingsFragment.class.getName());
++            addSubpagePref(context, catAppearance, "p8_launcher_folders",
++                    R.string.p8_launcher_folders_title,
++                    R.string.p8_launcher_folders_summary,
++                    FolderSettingsFragment.class.getName());
++            addSubpagePref(context, catAppearance, "p8_launcher_smartspace",
++                    R.string.p8_launcher_smartspace_title,
++                    R.string.p8_launcher_smartspace_summary,
++                    SmartspaceSettingsFragment.class.getName());
++
++            // Category 2: Gestures, navigation & recents
++            final PreferenceCategory catGestures = new PreferenceCategory(context);
++            catGestures.setKey("p8_launcher_cat_gestures");
++            catGestures.setTitle(R.string.p8_launcher_cat_gestures);
++            screen.addPreference(catGestures);
++
++            addSubpagePref(context, catGestures, "p8_launcher_gestures",
++                    R.string.p8_launcher_gestures_title,
++                    R.string.p8_launcher_gestures_summary,
++                    GesturesSettingsFragment.class.getName());
++            addSubpagePref(context, catGestures, "p8_launcher_recents",
++                    R.string.p8_launcher_recents_title,
++                    R.string.p8_launcher_recents_summary,
++                    RecentsSettingsFragment.class.getName());
++
++            mAutoHideBarsPref = new SwitchPreferenceCompat(context);
++            mAutoHideBarsPref.setKey(KEY_AUTO_HIDE_BARS);
++            mAutoHideBarsPref.setTitle(R.string.p8_auto_hide_handle_bars_title);
++            mAutoHideBarsPref.setSummary(R.string.p8_auto_hide_handle_bars_summary);
++            mAutoHideBarsPref.setPersistent(false);
++            mAutoHideBarsPref.setOnPreferenceChangeListener(this);
++            catGestures.addPreference(mAutoHideBarsPref);
++
++            addSubpagePref(context, catGestures, "p8_launcher_system_nav",
++                    R.string.p8_launcher_system_nav_title,
++                    R.string.p8_launcher_system_nav_summary,
++                    SystemNavigationGestureSettings.class.getName());
++
++            // Category 3: Desktop rendering & smoothness (strictly desktop-only!)
++            final PreferenceCategory catPerf = new PreferenceCategory(context);
++            catPerf.setKey("p8_launcher_cat_performance");
++            catPerf.setTitle(R.string.p8_launcher_cat_performance);
++            screen.addPreference(catPerf);
++
++            mWallpaperZoomPref = new SwitchPreferenceCompat(context);
++            mWallpaperZoomPref.setKey(KEY_WALLPAPER_ZOOM);
++            mWallpaperZoomPref.setTitle(R.string.p8_launcher_wallpaper_zoom_title);
++            mWallpaperZoomPref.setSummary(R.string.p8_launcher_wallpaper_zoom_summary_off);
++            mWallpaperZoomPref.setPersistent(false);
++            mWallpaperZoomPref.setOnPreferenceChangeListener(this);
++            catPerf.addPreference(mWallpaperZoomPref);
++
++            mWallpaperBlurPref = new SwitchPreferenceCompat(context);
++            mWallpaperBlurPref.setKey(KEY_WALLPAPER_BLUR);
++            mWallpaperBlurPref.setTitle(R.string.p8_lc_wallpaper_blur);
++            mWallpaperBlurPref.setSummary(R.string.p8_lc_wallpaper_blur_summary);
++            mWallpaperBlurPref.setPersistent(false);
++            mWallpaperBlurPref.setOnPreferenceChangeListener(this);
++            catPerf.addPreference(mWallpaperBlurPref);
++
++            mAnimScalePref = new ListPreference(context);
++            mAnimScalePref.setKey(KEY_ANIM_SCALE);
++            mAnimScalePref.setTitle(R.string.p8_launcher_anim_scale_title);
++            mAnimScalePref.setDialogTitle(R.string.p8_launcher_anim_scale_title);
++            mAnimScalePref.setEntries(R.array.p8_launcher_anim_scale_entries);
++            mAnimScalePref.setEntryValues(R.array.p8_launcher_anim_scale_values);
++            mAnimScalePref.setPersistent(false);
++            mAnimScalePref.setOnPreferenceChangeListener(this);
++            catPerf.addPreference(mAnimScalePref);
++
++            mEngineStatusPref = new Preference(context);
++            mEngineStatusPref.setKey(KEY_ENGINE_STATUS);
++            mEngineStatusPref.setTitle(R.string.p8_launcher_engine_status_title);
++            mEngineStatusPref.setPersistent(false);
++            mEngineStatusPref.setOnPreferenceClickListener(p -> {
++                refreshEngineStatus(true);
++                return true;
++            });
++            catPerf.addPreference(mEngineStatusPref);
++
++            // Category 4: Backup & default home (100% native, zero legacy Lawnchair settings)
++            final PreferenceCategory catMore = new PreferenceCategory(context);
++            catMore.setKey("p8_launcher_cat_more");
++            catMore.setTitle(R.string.p8_launcher_cat_more);
++            screen.addPreference(catMore);
++
++            final Preference exportPref = new Preference(context);
++            exportPref.setKey("p8_launcher_backup_export");
++            exportPref.setTitle(R.string.p8_launcher_backup_export_title);
++            exportPref.setSummary(R.string.p8_launcher_backup_export_summary);
++            exportPref.setPersistent(false);
++            exportPref.setOnPreferenceClickListener(p -> {
++                final Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
++                intent.addCategory(Intent.CATEGORY_OPENABLE);
++                intent.setType("application/json");
++                intent.putExtra(Intent.EXTRA_TITLE, "p8-desktop-backup.json");
++                mExportLauncher.launch(intent);
++                return true;
++            });
++            catMore.addPreference(exportPref);
++
++            final Preference importPref = new Preference(context);
++            importPref.setKey("p8_launcher_backup_import");
++            importPref.setTitle(R.string.p8_launcher_backup_import_title);
++            importPref.setSummary(R.string.p8_launcher_backup_import_summary);
++            importPref.setPersistent(false);
++            importPref.setOnPreferenceClickListener(p -> {
++                final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
++                intent.addCategory(Intent.CATEGORY_OPENABLE);
++                intent.setType("*/*");
++                intent.putExtra(Intent.EXTRA_MIME_TYPES,
++                        new String[] {"application/json", "text/plain", "*/*"});
++                mImportLauncher.launch(intent);
++                return true;
++            });
++            catMore.addPreference(importPref);
++
++            final Preference reloadPref = new Preference(context);
++            reloadPref.setKey("p8_launcher_reload");
++            reloadPref.setTitle(R.string.p8_launcher_reload_title);
++            reloadPref.setSummary(R.string.p8_launcher_reload_summary);
++            reloadPref.setPersistent(false);
++            reloadPref.setOnPreferenceClickListener(p -> {
++                final boolean ok = LauncherBridge.reload(context, "");
++                Toast.makeText(
++                        context,
++                        ok ? R.string.p8_launcher_reloaded : R.string.p8_launcher_not_available,
++                        Toast.LENGTH_SHORT).show();
++                return true;
++            });
++            catMore.addPreference(reloadPref);
++
++            final Preference defaultHomePref = new Preference(context);
++            defaultHomePref.setKey("p8_launcher_default_home");
++            defaultHomePref.setTitle(R.string.p8_launcher_default_home_title);
++            defaultHomePref.setSummary(R.string.p8_launcher_default_home_summary);
++            defaultHomePref.setPersistent(false);
++            defaultHomePref.setIntent(new Intent(Settings.ACTION_HOME_SETTINGS));
++            catMore.addPreference(defaultHomePref);
++
++            final FooterPreference footer = new FooterPreference(context);
++            footer.setKey("p8_launcher_footer");
++            footer.setTitle(R.string.p8_launcher_footer);
++            footer.setSelectable(false);
++            screen.addPreference(footer);
++
++            setPreferenceScreen(screen);
++            refreshNativeControls();
++            refreshEngineStatus(false);
++        }
++
++        private void addSubpagePref(Context context, PreferenceCategory category,
++                String key, int titleRes, int summaryRes, String fragmentClassName) {
++            final Preference pref = new Preference(context);
++            pref.setKey(key);
++            pref.setTitle(titleRes);
++            pref.setSummary(summaryRes);
++            pref.setFragment(fragmentClassName);
++            pref.setPersistent(false);
++            category.addPreference(pref);
++        }
++
++        @Override
++        public void onStart() {
++            super.onStart();
++            if (getActivity() != null) {
++                getActivity().setTitle(R.string.p8_launcher_settings_title);
++            }
++            final Context context = getContext();
++            if (context == null) {
++                return;
++            }
++            final ContentResolver resolver = context.getContentResolver();
++            if (mSettingsObserver == null) {
++                mSettingsObserver = new ContentObserver(mMainHandler) {
++                    @Override
++                    public void onChange(boolean selfChange, Uri uri) {
++                        refreshNativeControls();
++                        refreshEngineStatus(false);
++                    }
++                };
++            }
++            resolver.registerContentObserver(
++                    Settings.Secure.getUriFor(SETTING_KEY),
++                    false, mSettingsObserver, UserHandle.USER_ALL);
++            resolver.registerContentObserver(
++                    Settings.Secure.getUriFor(SETTING_WALLPAPER_ZOOM),
++                    false, mSettingsObserver, UserHandle.USER_ALL);
++            resolver.registerContentObserver(
++                    Settings.Secure.getUriFor(SETTING_TABLET_TASKBAR),
++                    false, mSettingsObserver, UserHandle.USER_ALL);
++            resolver.registerContentObserver(
++                    Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
++                    false, mSettingsObserver, UserHandle.USER_ALL);
++            refreshNativeControls();
++        }
++
++        @Override
++        public void onStop() {
++            final Context context = getContext();
++            if (context != null && mSettingsObserver != null) {
++                context.getContentResolver().unregisterContentObserver(mSettingsObserver);
++            }
++            super.onStop();
++        }
++
++        @Override
++        public void onResume() {
++            super.onResume();
++            refreshNativeControls();
++            refreshEngineStatus(false);
++        }
++
++        @Override
++        public void onDestroy() {
++            mMainHandler.removeCallbacksAndMessages(null);
++            super.onDestroy();
++        }
++
++        @Override
++        public boolean onPreferenceChange(Preference preference, Object newValue) {
++            final Context context = getContext();
++            if (context == null) {
++                return false;
++            }
++            final String key = preference.getKey();
++            if (KEY_AUTO_HIDE_BARS.equals(key) && newValue instanceof Boolean) {
++                return Settings.Secure.putIntForUser(
++                        context.getContentResolver(),
++                        SETTING_KEY,
++                        ((Boolean) newValue) ? 1 : 0,
++                        UserHandle.USER_CURRENT);
++            }
++            if (KEY_WALLPAPER_ZOOM.equals(key) && newValue instanceof Boolean) {
++                final boolean enabled = (Boolean) newValue;
++                final boolean ok = Settings.Secure.putIntForUser(
++                        context.getContentResolver(),
++                        SETTING_WALLPAPER_ZOOM,
++                        enabled ? 1 : 0,
++                        UserHandle.USER_CURRENT);
++                if (ok && mWallpaperZoomPref != null) {
++                    mWallpaperZoomPref.setSummary(enabled
++                            ? R.string.p8_launcher_wallpaper_zoom_summary_on
++                            : R.string.p8_launcher_wallpaper_zoom_summary_off);
++                }
++                return ok;
++            }
++            if (KEY_WALLPAPER_BLUR.equals(key) && newValue instanceof Boolean) {
++                final boolean enabled = (Boolean) newValue;
++                final boolean ok = LauncherBridge.setSpBool(
++                        context, "pref_enableWallpaperBlur", enabled);
++                if (!ok) {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            }
++            if (KEY_ANIM_SCALE.equals(key) && newValue instanceof String) {
++                final String value = (String) newValue;
++                try {
++                    final float scale = Float.parseFloat(value);
++                    final ContentResolver resolver = context.getContentResolver();
++                    Settings.Global.putFloat(
++                            resolver, Settings.Global.WINDOW_ANIMATION_SCALE, scale);
++                    Settings.Global.putFloat(
++                            resolver, Settings.Global.TRANSITION_ANIMATION_SCALE, scale);
++                    Settings.Global.putFloat(
++                            resolver, Settings.Global.ANIMATOR_DURATION_SCALE, scale);
++                    updateAnimScaleUi(scale);
++                    return true;
++                } catch (NumberFormatException e) {
++                    Log.w(TAG, "Invalid animation scale: " + value, e);
++                    return false;
++                }
++            }
++            return false;
++        }
++
++        private void refreshNativeControls() {
++            final Context context = getContext();
++            if (context == null || !isAdded()) {
++                return;
++            }
++            final ContentResolver resolver = context.getContentResolver();
++
++            if (mAutoHideBarsPref != null) {
++                final boolean autoHide = Settings.Secure.getIntForUser(
++                        resolver, SETTING_KEY, DEFAULT_ENABLED, UserHandle.USER_CURRENT) != 0;
++                mAutoHideBarsPref.setChecked(autoHide);
++            }
++
++            if (mWallpaperZoomPref != null) {
++                final boolean zoomEnabled = Settings.Secure.getIntForUser(
++                        resolver, SETTING_WALLPAPER_ZOOM, 0, UserHandle.USER_CURRENT) != 0;
++                mWallpaperZoomPref.setChecked(zoomEnabled);
++                mWallpaperZoomPref.setSummary(zoomEnabled
++                        ? R.string.p8_launcher_wallpaper_zoom_summary_on
++                        : R.string.p8_launcher_wallpaper_zoom_summary_off);
++            }
++
++            if (mWallpaperBlurPref != null) {
++                final Bundle state = LauncherBridge.getAll(context);
++                if (state != null) {
++                    mWallpaperBlurPref.setEnabled(true);
++                    mWallpaperBlurPref.setChecked(
++                            state.getBoolean("sp:pref_enableWallpaperBlur", false));
++                } else {
++                    mWallpaperBlurPref.setEnabled(false);
++                }
++            }
++
++            final float scale = Settings.Global.getFloat(
++                    resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0.5f);
++            updateAnimScaleUi(scale);
++        }
++
++        private void updateAnimScaleUi(float scale) {
++            if (mAnimScalePref == null || !isAdded()) {
++                return;
++            }
++            if (Math.abs(scale) < 0.01f) {
++                mAnimScalePref.setValue("0");
++                mAnimScalePref.setSummary(R.string.p8_launcher_anim_scale_off);
++            } else if (Math.abs(scale - 0.5f) < 0.05f) {
++                mAnimScalePref.setValue("0.5");
++                mAnimScalePref.setSummary(R.string.p8_launcher_anim_scale_fast);
++            } else if (Math.abs(scale - 1.0f) < 0.05f) {
++                mAnimScalePref.setValue("1");
++                mAnimScalePref.setSummary(R.string.p8_launcher_anim_scale_normal);
++            } else {
++                mAnimScalePref.setValue(null);
++                mAnimScalePref.setSummary(getString(
++                        R.string.p8_launcher_anim_scale_custom,
++                        String.format(Locale.US, "%.2f", scale)));
++            }
++        }
++
++        private void refreshEngineStatus(boolean showToast) {
++            final Context context = getContext();
++            if (context == null || !isAdded() || mEngineStatusPref == null) {
++                return;
++            }
++            final ContentResolver resolver = context.getContentResolver();
++            final String filter = Settings.Global.getString(resolver, SETTING_LAUNCHER_AOT_STATUS);
++            final String aotDisplay;
++            if ("speed".equals(filter)) {
++                aotDisplay = getString(R.string.p8_launcher_engine_aot_speed);
++            } else if (filter != null && !filter.isEmpty() && !"unknown".equals(filter)) {
++                aotDisplay = getString(R.string.p8_launcher_engine_aot_other, filter);
++            } else {
++                aotDisplay = getString(R.string.p8_launcher_engine_aot_unknown);
++            }
++            final boolean taskbarOn = Settings.Secure.getIntForUser(
++                    resolver, SETTING_TABLET_TASKBAR, 0, UserHandle.USER_CURRENT) != 0;
++            final String taskbarDisplay = getString(taskbarOn
++                    ? R.string.p8_lc_taskbar_on_short
++                    : R.string.p8_lc_taskbar_off_short);
++            mEngineStatusPref.setSummary(getString(
++                    R.string.p8_launcher_engine_status_format, aotDisplay, taskbarDisplay));
++            if (showToast) {
++                Toast.makeText(
++                        context,
++                        R.string.p8_launcher_engine_status_refreshed,
++                        Toast.LENGTH_SHORT).show();
++            }
++        }
++
++        private void handleExportToUri(Uri uri) {
++            final Context appCtx = getContext() != null ? getContext().getApplicationContext() : null;
++            if (appCtx == null) {
++                return;
++            }
++            LauncherBridge.runIo(() -> {
++                boolean ok = false;
++                try {
++                    final String json = LauncherBridge.exportBackup(appCtx);
++                    if (json != null && !json.isEmpty()) {
++                        try (OutputStream os = appCtx.getContentResolver().openOutputStream(uri)) {
++                            if (os != null) {
++                                os.write(json.getBytes(StandardCharsets.UTF_8));
++                                os.flush();
++                                ok = true;
++                            }
++                        }
++                    }
++                } catch (Throwable t) {
++                    Log.w(TAG, "Backup export failed", t);
++                }
++                final boolean success = ok;
++                mMainHandler.post(() -> Toast.makeText(
++                        appCtx,
++                        success ? R.string.p8_launcher_backup_saved
++                                : R.string.p8_launcher_backup_failed,
++                        Toast.LENGTH_SHORT).show());
++            });
++        }
++
++        private void handleImportFromUri(Uri uri) {
++            final Context appCtx = getContext() != null ? getContext().getApplicationContext() : null;
++            if (appCtx == null) {
++                return;
++            }
++            LauncherBridge.runIo(() -> {
++                boolean ok = false;
++                try (InputStream is = appCtx.getContentResolver().openInputStream(uri)) {
++                    if (is != null) {
++                        final ByteArrayOutputStream baos = new ByteArrayOutputStream();
++                        final byte[] buf = new byte[4096];
++                        int n;
++                        while ((n = is.read(buf)) > 0) {
++                            baos.write(buf, 0, n);
++                        }
++                        final String json = new String(baos.toByteArray(), StandardCharsets.UTF_8);
++                        ok = LauncherBridge.importBackup(appCtx, json);
++                    }
++                } catch (Throwable t) {
++                    Log.w(TAG, "Backup import failed", t);
++                }
++                final boolean success = ok;
++                mMainHandler.post(() -> {
++                    Toast.makeText(
++                            appCtx,
++                            success ? R.string.p8_launcher_backup_restored
++                                    : R.string.p8_launcher_backup_failed,
++                            Toast.LENGTH_SHORT).show();
++                    if (success) {
++                        refreshNativeControls();
++                    }
++                });
++            });
++        }
++    }
++
++    /** Sub-page 1: Home screen layout, grid, labels, wallpaper, status bar &amp; widgets. */
++    public static class HomeLayoutFragment extends BaseLauncherSubFragment {
++        public HomeLayoutFragment() {}
++
++        @Override
++        protected int getPageTitleRes() {
++            return R.string.p8_launcher_home_screen_title;
++        }
++
++        @Override
++        protected void buildPreferences(Context context, PreferenceScreen screen, Bundle state) {
++            final PreferenceCategory catGrid =
++                    addCategory(context, screen, "cat_grid", R.string.p8_lc_cat_grid);
++            addIntRangeList(context, catGrid, false, "pref_workspaceRows",
++                    R.string.p8_lc_workspace_rows, 3, 8, 1, null, 5);
++            addIntRangeList(context, catGrid, false, "pref_workspaceColumns",
++                    R.string.p8_lc_workspace_cols, 3, 8, 1, null, 5);
++            addSpSwitch(context, catGrid, "pref_allowRotation",
++                    R.string.p8_lc_allow_rotation, R.string.p8_lc_allow_rotation_summary, true);
++            addDsSwitch(context, catGrid, "lock_home_screen",
++                    R.string.p8_lc_lock_home, R.string.p8_lc_lock_home_summary, false);
++            addSpSwitch(context, catGrid, "pref_infiniteScrolling",
++                    R.string.p8_lc_infinite_scroll, R.string.p8_lc_infinite_scroll_summary, false);
++            addSpSwitch(context, catGrid, "pref_add_icon_to_home",
++                    R.string.p8_lc_add_new_apps, R.string.p8_lc_add_new_apps_summary, true);
++
++            final PreferenceCategory catIcons =
++                    addCategory(context, screen, "cat_icons", R.string.p8_lc_cat_icons_labels);
++            addDsSwitch(context, catIcons, "show_icon_labels_on_home_screen",
++                    R.string.p8_lc_home_labels, 0, true);
++            addPercentFloatList(context, catIcons, true, "home_icon_size_factor",
++                    R.string.p8_lc_home_icon_size, 75, 130, 5, 1.0f);
++            addPercentFloatList(context, catIcons, true, "home_icon_label_size_factor",
++                    R.string.p8_lc_home_label_size, 80, 120, 5, 1.0f);
++
++            final PreferenceCategory catMisc =
++                    addCategory(context, screen, "cat_misc", R.string.p8_lc_cat_status_widgets);
++            addSpSwitch(context, catMisc, "pref_wallpaperScrolling",
++                    R.string.p8_lc_wallpaper_scroll, R.string.p8_lc_wallpaper_scroll_summary, true);
++            addDsSwitch(context, catMisc, "show_status_bar",
++                    R.string.p8_lc_show_status_bar, 0, true);
++            addDsSwitch(context, catMisc, "dark_status_bar",
++                    R.string.p8_lc_dark_status_bar, 0, false);
++            addDsSwitch(context, catMisc, "show_top_shadow",
++                    R.string.p8_lc_top_shadow, 0, true);
++            addDsSwitch(context, catMisc, "rounded_widgets",
++                    R.string.p8_lc_rounded_widgets, 0, true);
++            addDsSwitch(context, catMisc, "allow_widget_overlap",
++                    R.string.p8_lc_widget_overlap, 0, false);
++            addDsSwitch(context, catMisc, "force_widget_resize",
++                    R.string.p8_lc_widget_resize, 0, false);
++            addDsSwitch(context, catMisc, "enable_feed",
++                    R.string.p8_lc_enable_feed, R.string.p8_lc_enable_feed_summary, false);
++        }
++    }
++
++    /** Sub-page 2: Icons, icon packs, themed icons, icon shape, theme &amp; notification count. */
++    public static class IconsAppearanceFragment extends BaseLauncherSubFragment {
++        public IconsAppearanceFragment() {}
++
++        @Override
++        protected int getPageTitleRes() {
++            return R.string.p8_launcher_icons_title;
++        }
++
++        @Override
++        protected void buildPreferences(Context context, PreferenceScreen screen, Bundle state) {
++            // Icon pack selector (populated dynamically from installed icon packs)
++            final List<CharSequence> packEntries = new ArrayList<>();
++            final List<CharSequence> packValues = new ArrayList<>();
++            packEntries.add(getString(R.string.p8_lc_icon_pack_default));
++            packValues.add("");
++            final Bundle packsRes = LauncherBridge.listIconPacks(context);
++            if (packsRes != null) {
++                final ArrayList<String> pkgs = packsRes.getStringArrayList("packages");
++                final ArrayList<String> labels = packsRes.getStringArrayList("labels");
++                if (pkgs != null && labels != null) {
++                    final int n = Math.min(pkgs.size(), labels.size());
++                    for (int i = 0; i < n; i++) {
++                        packValues.add(pkgs.get(i));
++                        packEntries.add(labels.get(i));
++                    }
++                }
++            }
++            final ListPreference iconPackPref = new ListPreference(context);
++            iconPackPref.setKey("sp_pref_iconPackPackage");
++            iconPackPref.setTitle(R.string.p8_lc_icon_pack);
++            iconPackPref.setDialogTitle(R.string.p8_lc_icon_pack);
++            iconPackPref.setEntries(packEntries.toArray(new CharSequence[0]));
++            iconPackPref.setEntryValues(packValues.toArray(new CharSequence[0]));
++            iconPackPref.setPersistent(false);
++            final String curPack = getStr(state, "sp:pref_iconPackPackage", "");
++            syncListSummary(iconPackPref, curPack);
++            iconPackPref.setOnPreferenceChangeListener((p, newVal) -> {
++                final String val = String.valueOf(newVal);
++                final boolean ok = LauncherBridge.setSpString(context, "pref_iconPackPackage", val);
++                if (ok) {
++                    syncListSummary(iconPackPref, val);
++                } else {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            });
++            screen.addPreference(iconPackPref);
++
++            // Themed icons (3-way: off / home only / home & drawer)
++            final ListPreference themedPref = new ListPreference(context);
++            themedPref.setKey("sp_themed_icons_mode");
++            themedPref.setTitle(R.string.p8_lc_themed_icons);
++            themedPref.setDialogTitle(R.string.p8_lc_themed_icons);
++            themedPref.setEntries(new CharSequence[] {
++                    getString(R.string.p8_lc_themed_off),
++                    getString(R.string.p8_lc_themed_home),
++                    getString(R.string.p8_lc_themed_both)
++            });
++            themedPref.setEntryValues(new CharSequence[] {"off", "home", "both"});
++            themedPref.setPersistent(false);
++            final boolean themedHome = getBool(state, "sp:themed_icons", false);
++            final boolean themedDrawer = getBool(state, "sp:drawer_themed_icons", false);
++            final String curThemed = !themedHome ? "off" : (themedDrawer ? "both" : "home");
++            syncListSummary(themedPref, curThemed);
++            themedPref.setOnPreferenceChangeListener((p, newVal) -> {
++                final String val = String.valueOf(newVal);
++                final boolean h = "home".equals(val) || "both".equals(val);
++                final boolean d = "both".equals(val);
++                final boolean ok = LauncherBridge.setSpBool(context, "themed_icons", h)
++                        && LauncherBridge.setSpBool(context, "drawer_themed_icons", d);
++                if (ok) {
++                    syncListSummary(themedPref, val);
++                } else {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            });
++            screen.addPreference(themedPref);
++
++            // Icon shape
++            final ListPreference shapePref = new ListPreference(context);
++            shapePref.setKey("ds_icon_shape");
++            shapePref.setTitle(R.string.p8_lc_icon_shape);
++            shapePref.setDialogTitle(R.string.p8_lc_icon_shape);
++            shapePref.setEntries(R.array.p8_lc_icon_shape_entries);
++            shapePref.setEntryValues(R.array.p8_lc_icon_shape_values);
++            shapePref.setPersistent(false);
++            String curShape = getStr(state, "ds:icon_shape", "system");
++            if (curShape.isEmpty()) {
++                curShape = "system";
++            }
++            syncListSummary(shapePref, curShape);
++            shapePref.setOnPreferenceChangeListener((p, newVal) -> {
++                final String val = String.valueOf(newVal);
++                final boolean ok = LauncherBridge.setDsString(context, "icon_shape", val);
++                if (ok) {
++                    syncListSummary(shapePref, val);
++                } else {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            });
++            screen.addPreference(shapePref);
++
++            // Desktop theme (system / light / dark)
++            final ListPreference themePref = new ListPreference(context);
++            themePref.setKey("sp_pref_launcherTheme");
++            themePref.setTitle(R.string.p8_lc_launcher_theme);
++            themePref.setDialogTitle(R.string.p8_lc_launcher_theme);
++            themePref.setEntries(new CharSequence[] {
++                    getString(R.string.p8_lc_theme_system),
++                    getString(R.string.p8_lc_theme_light),
++                    getString(R.string.p8_lc_theme_dark)
++            });
++            themePref.setEntryValues(new CharSequence[] {"system", "light", "dark"});
++            themePref.setPersistent(false);
++            syncListSummary(themePref, getStr(state, "sp:pref_launcherTheme", "system"));
++            themePref.setOnPreferenceChangeListener((p, newVal) -> {
++                final String val = String.valueOf(newVal);
++                final boolean ok = LauncherBridge.setSpString(context, "pref_launcherTheme", val);
++                if (ok) {
++                    syncListSummary(themePref, val);
++                } else {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            });
++            screen.addPreference(themePref);
++
++            // Notification count on badges
++            addDsSwitch(context, screen, "show_notification_count",
++                    R.string.p8_lc_notif_count, R.string.p8_lc_notif_count_summary, false);
++        }
++    }
++
++    /** Sub-page 3: Dock &amp; tablet floating taskbar toggle. */
++    public static class DockSettingsFragment extends BaseLauncherSubFragment {
++        public DockSettingsFragment() {}
++
++        @Override
++        protected int getPageTitleRes() {
++            return R.string.p8_launcher_dock_title;
++        }
++
++        @Override
++        protected void buildPreferences(Context context, PreferenceScreen screen, Bundle state) {
++            addDsSwitch(context, screen, "pref_show_hotseat", R.string.p8_lc_show_dock, 0, true);
++            addIntRangeList(context, screen, false, "pref_hotseatColumns",
++                    R.string.p8_lc_dock_cols, 3, 9, 1, null, 5);
++            addIntRangeList(context, screen, false, "pref_hotseatRows",
++                    R.string.p8_lc_dock_rows, 1, 2, 1, null, 1);
++            addDsSwitch(context, screen, "enable_label_dock", R.string.p8_lc_dock_labels, 0, false);
++
++            // Dock search bar (DataStore hotseat_mode: "disabled" vs "lawnchair")
++            final SwitchPreferenceCompat dockSearchPref = new SwitchPreferenceCompat(context);
++            dockSearchPref.setKey("ds_hotseat_mode");
++            dockSearchPref.setTitle(R.string.p8_lc_dock_search);
++            dockSearchPref.setPersistent(false);
++            final String curMode = getStr(state, "ds:hotseat_mode", "disabled");
++            dockSearchPref.setChecked(!"disabled".equals(curMode));
++            dockSearchPref.setOnPreferenceChangeListener((p, newVal) -> {
++                final boolean on = Boolean.TRUE.equals(newVal);
++                final boolean ok = LauncherBridge.setDsString(
++                        context, "hotseat_mode", on ? "lawnchair" : "disabled");
++                if (!ok) {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            });
++            screen.addPreference(dockSearchPref);
++
++            addDsSwitch(context, screen, "themed_hotseat_qsb",
++                    R.string.p8_lc_dock_search_themed, 0, true);
++            addSpSwitch(context, screen, "pref_hotseatBG", R.string.p8_lc_dock_bg, 0, false);
++            addIntRangeList(context, screen, false, "pref_hotseatBGTransparency",
++                    R.string.p8_lc_dock_bg_alpha, 0, 100, 10, "%", 100);
++
++            // Tablet floating Taskbar toggle (hot-swaps SystemUI NavigationBar <-> Taskbar)
++            final SwitchPreferenceCompat taskbarPref = new SwitchPreferenceCompat(context);
++            taskbarPref.setKey("p8_tablet_taskbar_toggle");
++            taskbarPref.setTitle(R.string.p8_lc_tablet_taskbar);
++            taskbarPref.setPersistent(false);
++            final boolean taskbarOn = Settings.Secure.getIntForUser(
++                    context.getContentResolver(),
++                    SETTING_TABLET_TASKBAR, 0, UserHandle.USER_CURRENT) != 0;
++            taskbarPref.setChecked(taskbarOn);
++            taskbarPref.setSummary(taskbarOn
++                    ? R.string.p8_lc_tablet_taskbar_summary_on
++                    : R.string.p8_lc_tablet_taskbar_summary_off);
++            taskbarPref.setOnPreferenceChangeListener((p, newVal) -> {
++                final boolean on = Boolean.TRUE.equals(newVal);
++                final boolean ok = Settings.Secure.putIntForUser(
++                        context.getContentResolver(),
++                        SETTING_TABLET_TASKBAR,
++                        on ? 1 : 0,
++                        UserHandle.USER_CURRENT);
++                if (ok) {
++                    taskbarPref.setSummary(on
++                            ? R.string.p8_lc_tablet_taskbar_summary_on
++                            : R.string.p8_lc_tablet_taskbar_summary_off);
++                    LauncherBridge.reload(context, "");
++                }
++                return ok;
++            });
++            screen.addPreference(taskbarPref);
++        }
++    }
++
++    /** Sub-page 4: App drawer layout, appearance, search &amp; hidden apps link. */
++    public static class DrawerSettingsFragment extends BaseLauncherSubFragment {
++        private Preference mHiddenAppsPref;
++
++        public DrawerSettingsFragment() {}
++
++        @Override
++        protected int getPageTitleRes() {
++            return R.string.p8_launcher_app_drawer_title;
++        }
++
++        @Override
++        protected void buildPreferences(Context context, PreferenceScreen screen, Bundle state) {
++            addIntRangeList(context, screen, true, "drawer_columns",
++                    R.string.p8_lc_drawer_cols, 3, 8, 1, null, 5);
++            addPercentFloatList(context, screen, true, "drawer_icon_size_factor",
++                    R.string.p8_lc_drawer_icon_size, 75, 130, 5, 1.0f);
++            addPercentFloatList(context, screen, true, "drawer_cell_height_factor",
++                    R.string.p8_lc_drawer_row_height, 80, 130, 5, 1.0f);
++            addDsSwitch(context, screen, "show_icon_labels_in_drawer",
++                    R.string.p8_lc_drawer_labels, 0, true);
++            addDsSwitch(context, screen, "two_line_all_apps",
++                    R.string.p8_lc_drawer_two_line, 0, false);
++            addPercentFloatList(context, screen, false, "pref_drawerOpacity",
++                    R.string.p8_lc_drawer_opacity, 0, 100, 10, 1.0f);
++            addDsSwitch(context, screen, "hide_app_drawer_search_bar",
++                    R.string.p8_lc_drawer_hide_search, 0, false);
++            addDsSwitch(context, screen, "auto_show_keyboard_in_drawer",
++                    R.string.p8_lc_drawer_auto_kb, 0, false);
++            addDsSwitch(context, screen, "enable_fuzzy_search",
++                    R.string.p8_lc_drawer_fuzzy, 0, true);
++            addDsSwitch(context, screen, "all_apps_remember_position",
++                    R.string.p8_lc_drawer_remember_pos, 0, false);
++            addDsSwitch(context, screen, "all_apps_show_scrollbar",
++                    R.string.p8_lc_drawer_scrollbar, 0, true);
++            addDsSwitch(context, screen, "show_suggested_apps_at_drawer_top",
++                    R.string.p8_lc_drawer_suggestions, 0, true);
++
++            mHiddenAppsPref = new Preference(context);
++            mHiddenAppsPref.setKey("p8_launcher_hidden_apps_entry");
++            mHiddenAppsPref.setTitle(R.string.p8_launcher_hidden_apps_title);
++            mHiddenAppsPref.setFragment(HiddenAppsFragment.class.getName());
++            mHiddenAppsPref.setPersistent(false);
++            updateHiddenCount(state);
++            screen.addPreference(mHiddenAppsPref);
++        }
++
++        @Override
++        public void onResume() {
++            super.onResume();
++            final Context context = getContext();
++            if (context != null && mHiddenAppsPref != null) {
++                updateHiddenCount(LauncherBridge.getAll(context));
++            }
++        }
++
++        private void updateHiddenCount(Bundle state) {
++            if (mHiddenAppsPref == null || !isAdded()) {
++                return;
++            }
++            final ArrayList<String> hidden =
++                    state != null ? state.getStringArrayList("ds:hidden_apps") : null;
++            final int count = hidden != null ? hidden.size() : 0;
++            if (count > 0) {
++                mHiddenAppsPref.setSummary(getString(R.string.p8_launcher_hidden_apps_count, count));
++            } else {
++                mHiddenAppsPref.setSummary(R.string.p8_launcher_hidden_apps_summary);
++            }
++        }
++    }
++
++    /** Sub-page 5: Native Hidden Apps picker backed by Lawnchair DataStore {@code hidden_apps}. */
++    public static class HiddenAppsFragment extends SettingsPreferenceFragment {
++        private final Handler mMainHandler = new Handler(Looper.getMainLooper());
++        private final Set<String> mHiddenSet = new HashSet<>();
++
++        public HiddenAppsFragment() {}
++
++        @Override
++        public int getMetricsCategory() {
++            return SettingsEnums.DISPLAY;
++        }
++
++        @Override
++        public void onStart() {
++            super.onStart();
++            if (getActivity() != null) {
++                getActivity().setTitle(R.string.p8_launcher_hidden_apps_title);
++            }
++        }
++
++        @Override
++        public void onDestroy() {
++            mMainHandler.removeCallbacksAndMessages(null);
++            super.onDestroy();
++        }
++
++        @Override
++        public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
++            final Context context = getPreferenceManager().getContext();
++            final PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(context);
++            screen.setTitle(R.string.p8_launcher_hidden_apps_title);
++
++            final TopIntroPreference intro = new TopIntroPreference(context);
++            intro.setKey("p8_hidden_apps_intro");
++            intro.setTitle(R.string.p8_lc_hidden_apps_intro);
++            intro.setSelectable(false);
++            screen.addPreference(intro);
++
++            final Preference loading = new Preference(context);
++            loading.setKey("p8_hidden_loading");
++            loading.setTitle(R.string.p8_display_loading);
++            loading.setSelectable(false);
++            screen.addPreference(loading);
++
++            setPreferenceScreen(screen);
++
++            final Context appCtx = context.getApplicationContext();
++            LauncherBridge.runIo(() -> {
++                final Bundle res = LauncherBridge.listApps(appCtx);
++                final ArrayList<String> keys = res != null ? res.getStringArrayList("keys") : null;
++                final ArrayList<String> labels =
++                        res != null ? res.getStringArrayList("labels") : null;
++                final ArrayList<String> pkgs =
++                        res != null ? res.getStringArrayList("packages") : null;
++                final ArrayList<String> hidden =
++                        res != null ? res.getStringArrayList("hidden") : null;
++                final PackageManager pm = appCtx.getPackageManager();
++                final List<Drawable> icons = new ArrayList<>();
++                if (pkgs != null) {
++                    for (String pkg : pkgs) {
++                        Drawable icon = null;
++                        try {
++                            icon = pm.getApplicationIcon(pkg);
++                        } catch (Throwable ignored) {}
++                        icons.add(icon);
++                    }
++                }
++                mMainHandler.post(() -> {
++                    if (!isAdded() || getContext() == null) {
++                        return;
++                    }
++                    final Context uiCtx = getPreferenceManager().getContext();
++                    screen.removePreference(loading);
++                    mHiddenSet.clear();
++                    if (hidden != null) {
++                        mHiddenSet.addAll(hidden);
++                    }
++                    if (keys == null || labels == null || pkgs == null) {
++                        Toast.makeText(
++                                uiCtx, R.string.p8_launcher_not_available, Toast.LENGTH_SHORT)
++                                .show();
++                        return;
++                    }
++                    final int n = Math.min(keys.size(), Math.min(labels.size(), pkgs.size()));
++                    for (int i = 0; i < n; i++) {
++                        final String compKey = keys.get(i);
++                        final String label = labels.get(i);
++                        final String pkg = pkgs.get(i);
++                        final CheckBoxPreference cb = new CheckBoxPreference(uiCtx);
++                        cb.setKey("hide_" + i);
++                        cb.setTitle(label);
++                        cb.setSummary(pkg);
++                        if (i < icons.size() && icons.get(i) != null) {
++                            cb.setIcon(icons.get(i));
++                        }
++                        cb.setPersistent(false);
++                        cb.setChecked(mHiddenSet.contains(compKey));
++                        cb.setOnPreferenceChangeListener((p, newVal) -> {
++                            final boolean hide = Boolean.TRUE.equals(newVal);
++                            if (hide) {
++                                mHiddenSet.add(compKey);
++                            } else {
++                                mHiddenSet.remove(compKey);
++                            }
++                            final boolean ok = LauncherBridge.setDsStringSet(
++                                    uiCtx, "hidden_apps", new ArrayList<>(mHiddenSet));
++                            if (!ok) {
++                                if (hide) {
++                                    mHiddenSet.remove(compKey);
++                                } else {
++                                    mHiddenSet.add(compKey);
++                                }
++                                Toast.makeText(uiCtx, R.string.p8_display_update_failed,
++                                        Toast.LENGTH_SHORT).show();
++                            }
++                            return ok;
++                        });
++                        screen.addPreference(cb);
++                    }
++                });
++            });
++        }
++    }
++
++    /** Sub-page 6: Folders layout, labels, background opacity &amp; drawer hiding. */
++    public static class FolderSettingsFragment extends BaseLauncherSubFragment {
++        public FolderSettingsFragment() {}
++
++        @Override
++        protected int getPageTitleRes() {
++            return R.string.p8_launcher_folders_title;
++        }
++
++        @Override
++        protected void buildPreferences(Context context, PreferenceScreen screen, Bundle state) {
++            addIntRangeList(context, screen, true, "folder_columns",
++                    R.string.p8_lc_folder_cols, 2, 6, 1, null, 4);
++            addDsSwitch(context, screen, "show_icon_labels_on_home_screen_folder",
++                    R.string.p8_lc_folder_labels, 0, true);
++            addPercentFloatList(context, screen, true, "folder_preview_background_opacity",
++                    R.string.p8_lc_folder_preview_alpha, 0, 100, 10, 1.0f);
++            addPercentFloatList(context, screen, true, "folder_background_opacity",
++                    R.string.p8_lc_folder_bg_alpha, 0, 100, 10, 1.0f);
++            addSpSwitch(context, screen, "pref_hideFolderApps",
++                    R.string.p8_lc_folder_hide_apps, 0, false);
++        }
++    }
++
++    /** Sub-page 7: At a Glance (Smartspace) toggles. */
++    public static class SmartspaceSettingsFragment extends BaseLauncherSubFragment {
++        public SmartspaceSettingsFragment() {}
++
++        @Override
++        protected int getPageTitleRes() {
++            return R.string.p8_launcher_smartspace_title;
++        }
++
++        @Override
++        protected void buildPreferences(Context context, PreferenceScreen screen, Bundle state) {
++            addDsSwitch(context, screen, "enable_smartspace", R.string.p8_lc_ss_enable, 0, true);
++            addDsSwitch(context, screen, "smartspace_show_date", R.string.p8_lc_ss_date, 0, true);
++            addDsSwitch(context, screen, "smartspace_show_time", R.string.p8_lc_ss_time, 0, false);
++            addDsSwitch(context, screen, "enable_smartspace_battery_status",
++                    R.string.p8_lc_ss_battery, 0, true);
++            addDsSwitch(context, screen, "enable_smartspace_torch",
++                    R.string.p8_lc_ss_torch, 0, true);
++            addDsSwitch(context, screen, "enable_smartspace_now_playing",
++                    R.string.p8_lc_ss_now_playing, 0, true);
++        }
++    }
++
++    /** Sub-page 8: Desktop gestures (double-tap, 1-finger &amp; 2-finger swipes, home button). */
++    public static class GesturesSettingsFragment extends BaseLauncherSubFragment {
++        public GesturesSettingsFragment() {}
++
++        @Override
++        protected int getPageTitleRes() {
++            return R.string.p8_launcher_gestures_title;
++        }
++
++        @Override
++        protected void buildPreferences(Context context, PreferenceScreen screen, Bundle state) {
++            final TopIntroPreference intro = new TopIntroPreference(context);
++            intro.setKey("p8_lc_gest_intro");
++            intro.setTitle(R.string.p8_lc_gest_intro);
++            intro.setSelectable(false);
++            screen.addPreference(intro);
++
++            addGestureList(context, screen, "double_tap_gesture_handler",
++                    R.string.p8_lc_gest_double_tap, "Sleep");
++            addGestureList(context, screen, "swipe_up_gesture_handler",
++                    R.string.p8_lc_gest_swipe_up, "OpenAppDrawer");
++            addGestureList(context, screen, "swipe_down_gesture_handler",
++                    R.string.p8_lc_gest_swipe_down, "OpenNotifications");
++            addGestureList(context, screen, "two_finger_swipe_up_gesture_handler",
++                    R.string.p8_lc_gest_2f_up, "NoOp");
++            addGestureList(context, screen, "two_finger_swipe_down_gesture_handler",
++                    R.string.p8_lc_gest_2f_down, "OpenQuickSettings");
++            addGestureList(context, screen, "home_press_gesture_handler",
++                    R.string.p8_lc_gest_home_press, "NoOp");
++        }
++
++        private void addGestureList(
++                Context context, PreferenceScreen screen, String dsKey, int titleRes, String def) {
++            final ListPreference pref = new ListPreference(context);
++            pref.setKey("ds_" + dsKey);
++            pref.setTitle(titleRes);
++            pref.setDialogTitle(titleRes);
++            pref.setEntries(R.array.p8_lc_gesture_entries);
++            pref.setEntryValues(R.array.p8_lc_gesture_values);
++            pref.setPersistent(false);
++            syncListSummary(pref, getStr(mState, "ds:" + dsKey, def));
++            pref.setOnPreferenceChangeListener((p, newVal) -> {
++                final String val = String.valueOf(newVal);
++                final boolean ok = LauncherBridge.setDsGesture(context, dsKey, val);
++                if (ok) {
++                    syncListSummary(pref, val);
++                } else {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            });
++            screen.addPreference(pref);
++        }
++    }
++
++    /** Sub-page 9: Recents overview translucency &amp; quick action buttons. */
++    public static class RecentsSettingsFragment extends BaseLauncherSubFragment {
++        public RecentsSettingsFragment() {}
++
++        @Override
++        protected int getPageTitleRes() {
++            return R.string.p8_launcher_recents_title;
++        }
++
++        @Override
++        protected void buildPreferences(Context context, PreferenceScreen screen, Bundle state) {
++            addSpSwitch(context, screen, "pref_recentsTranslucentBackground",
++                    R.string.p8_lc_recents_translucent, 0, true);
++            addPercentFloatList(context, screen, false, "pref_recentTranslucentBackgroundAlpha",
++                    R.string.p8_lc_recents_alpha, 0, 100, 10, 0.5f);
++            addSpSwitch(context, screen, "pref_clearAllAsAction",
++                    R.string.p8_lc_recents_clear_all, 0, false);
++            addSpSwitch(context, screen, "pref_recentsActionScreenshot",
++                    R.string.p8_lc_recents_screenshot, 0, true);
++            addSpSwitch(context, screen, "pref_recentsActionShare",
++                    R.string.p8_lc_recents_share, 0, true);
++            addSpSwitch(context, screen, "pref_lockedAsAction",
++                    R.string.p8_lc_recents_lock, 0, false);
++        }
++    }
+ }
+-- 
+2.53.0
+

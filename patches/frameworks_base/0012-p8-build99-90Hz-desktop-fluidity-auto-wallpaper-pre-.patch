@@ -1,0 +1,414 @@
+From 3544a94681bbc178c631409c5b63476ff71c4f48 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 26 Dec 2026 02:48:25 +0800
+Subject: [PATCH] p8-build99: 90Hz desktop fluidity, auto wallpaper
+ pre-rotation, Taskbar toggle & home UX
+
+Change-Id: Ib61ff568fa802a5fe81888a54f4e5735334942c3
+---
+ core/java/android/app/WallpaperManager.java   |  6 +++
+ .../service/wallpaper/WallpaperService.java   | 21 ++++++++
+ graphics/java/android/graphics/Paint.java     | 13 ++++-
+ .../NavigationBarControllerImpl.java          | 32 +++++++++++
+ .../systemui/wallpapers/ImageWallpaper.java   | 32 ++++++++++-
+ .../server/am/ActivityManagerService.java     |  3 +-
+ .../com/android/server/am/OomAdjuster.java    | 12 +++--
+ .../server/wm/WallpaperController.java        | 53 +++++++++++++++++++
+ 8 files changed, 165 insertions(+), 7 deletions(-)
+
+diff --git a/core/java/android/app/WallpaperManager.java b/core/java/android/app/WallpaperManager.java
+index 89e25e7d1b4f..fc40fc6fc61f 100644
+--- a/core/java/android/app/WallpaperManager.java
++++ b/core/java/android/app/WallpaperManager.java
+@@ -3249,6 +3249,12 @@ public class WallpaperManager {
+         if (windowToken == null) {
+             throw new IllegalArgumentException("windowToken must not be null");
+         }
++        // P8 build99: skip per-frame synchronous WindowManagerGlobalLock Binder IPC when
++        // wallpaper zoom is disabled (default OFF). Uses Settings.Secure NameValueCache (0 IPC).
++        if (mContext != null && android.provider.Settings.Secure.getInt(
++                mContext.getContentResolver(), "p8_wallpaper_zoom_enabled", 0) == 0) {
++            return;
++        }
+         try {
+             WindowManagerGlobal.getWindowSession().setWallpaperZoomOut(windowToken, zoom);
+         } catch (RemoteException e) {
+diff --git a/core/java/android/service/wallpaper/WallpaperService.java b/core/java/android/service/wallpaper/WallpaperService.java
+index 2061abac248e..1b8f2a550246 100644
+--- a/core/java/android/service/wallpaper/WallpaperService.java
++++ b/core/java/android/service/wallpaper/WallpaperService.java
+@@ -317,6 +317,7 @@ public abstract class WallpaperService extends Service {
+ 
+         private final Point mSurfaceSize = new Point();
+         private final Point mLastSurfaceSize = new Point();
++        private int mLastTransformHint = -1;
+         private final Matrix mTmpMatrix = new Matrix();
+         private final float[] mTmpValues = new float[9];
+ 
+@@ -1358,6 +1359,14 @@ public abstract class WallpaperService extends Service {
+                         if (blastSurface != null) {
+                             mSurfaceHolder.mSurface.transferFrom(blastSurface);
+                         }
++                        if (mSurfaceCreated && mLastTransformHint != -1
++                                && mLastTransformHint != transformHint) {
++                            // Display orientation changed: BLASTBufferQueue now holds the new
++                            // transformHint, so ask the engine to redraw a pre-rotated buffer
++                            // and avoid continuous HWC hardware rotator usage on landscape panels.
++                            redrawNeeded = true;
++                        }
++                        mLastTransformHint = transformHint;
+                     }
+                     if (!mLastSurfaceSize.equals(mSurfaceSize)) {
+                         mLastSurfaceSize.set(mSurfaceSize.x, mSurfaceSize.y);
+@@ -2379,6 +2388,7 @@ public abstract class WallpaperService extends Service {
+                     mBbqSurfaceControl = null;
+                 }
+                 mCreated = false;
++                mLastTransformHint = -1;
+             }
+ 
+             if (mSurfaceControl != null) {
+@@ -2398,6 +2408,17 @@ public abstract class WallpaperService extends Service {
+                                             && mIsWearOs
+                                             && mDisplay.getState() != Display.STATE_DOZE_SUSPEND;
+                             reportVisibility(forceReport);
++                            if (mCreated && mSurfaceCreated && mLastTransformHint != -1) {
++                                final int currentTransformHint =
++                                        SurfaceControl.rotationToBufferTransform(
++                                                (mDisplay.getInstallOrientation()
++                                                        + mDisplay.getRotation()) % 4);
++                                if (currentTransformHint != mLastTransformHint) {
++                                    mCaller.removeMessages(MSG_UPDATE_SURFACE);
++                                    mCaller.sendMessage(
++                                            mCaller.obtainMessage(MSG_UPDATE_SURFACE));
++                                }
++                            }
+                         }
+                     }
+ 
+diff --git a/graphics/java/android/graphics/Paint.java b/graphics/java/android/graphics/Paint.java
+index 2e885145819c..3fa8d9b1d5fe 100644
+--- a/graphics/java/android/graphics/Paint.java
++++ b/graphics/java/android/graphics/Paint.java
+@@ -1926,8 +1926,19 @@ public class Paint {
+     public static final long DEPRECATE_UI_FONT_ENFORCE = 349519475L;
+ 
+ 
++    // P8 build99: cache per-process CompatChanges.isChangeEnabled(DEPRECATE_UI_FONT) after
++    // app startup (never during Zygote preload) to avoid ~46 ms/gesture ChangeReporter overhead.
++    private static volatile int sP8DeprecateUiFontState = -1;
++
+     private void resetElegantTextHeight() {
+-        if (CompatChanges.isChangeEnabled(DEPRECATE_UI_FONT)) {
++        int state = sP8DeprecateUiFontState;
++        if (state < 0) {
++            state = CompatChanges.isChangeEnabled(DEPRECATE_UI_FONT) ? 1 : 0;
++            if (android.app.ActivityThread.currentApplication() != null) {
++                sP8DeprecateUiFontState = state;
++            }
++        }
++        if (state == 1) {
+             nSetElegantTextHeight(mNativePaint, ELEGANT_TEXT_HEIGHT_UNSET);
+         } else {
+             nSetElegantTextHeight(mNativePaint, ELEGANT_TEXT_HEIGHT_DISABLED);
+diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java
+index d2b1d5449aaf..68665b726d79 100644
+--- a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java
+@@ -24,11 +24,17 @@ import static com.android.wm.shell.Flags.enableTaskbarOnPhones;
+ import android.content.Context;
+ import android.content.pm.ActivityInfo;
+ import android.content.res.Configuration;
++import android.database.ContentObserver;
+ import android.hardware.devicestate.DeviceStateManager;
+ import android.hardware.display.DisplayManager;
++import android.net.Uri;
+ import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
+ import android.os.RemoteException;
+ import android.os.Trace;
++import android.os.UserHandle;
++import android.provider.Settings;
+ import android.util.Log;
+ import android.util.SparseArray;
+ import android.util.SparseBooleanArray;
+@@ -79,6 +85,8 @@ public class NavigationBarControllerImpl implements
+         Dumpable, NavigationBarController {
+ 
+     private static final String TAG = NavigationBarControllerImpl.class.getSimpleName();
++    private static final String P8_TABLET_TASKBAR_KEY = "p8_tablet_taskbar_enabled";
++    private volatile boolean mP8TabletTaskbarEnabled = false;
+ 
+     private final Context mContext;
+     private final Executor mExecutor;
+@@ -151,6 +159,25 @@ public class NavigationBarControllerImpl implements
+                 taskStackChangeListeners);
+         mIsLargeScreen = isLargeScreen(mContext);
+         mIsPhone = determineIfPhone(mContext, deviceStateManager);
++        mP8TabletTaskbarEnabled = Settings.Secure.getIntForUser(
++                mContext.getContentResolver(), P8_TABLET_TASKBAR_KEY, 0,
++                UserHandle.USER_CURRENT) != 0;
++        mContext.getContentResolver().registerContentObserver(
++                Settings.Secure.getUriFor(P8_TABLET_TASKBAR_KEY),
++                false,
++                new ContentObserver(new Handler(Looper.getMainLooper())) {
++                    @Override
++                    public void onChange(boolean selfChange, Uri uri) {
++                        final boolean enabled = Settings.Secure.getIntForUser(
++                                mContext.getContentResolver(), P8_TABLET_TASKBAR_KEY, 0,
++                                UserHandle.USER_CURRENT) != 0;
++                        if (enabled != mP8TabletTaskbarEnabled) {
++                            mP8TabletTaskbarEnabled = enabled;
++                            mExecutor.execute(() -> updateNavbarForTaskbar());
++                        }
++                    }
++                },
++                UserHandle.USER_ALL);
+         dumpManager.registerDumpable(this);
+     }
+ 
+@@ -264,6 +291,11 @@ public class NavigationBarControllerImpl implements
+ 
+     @VisibleForTesting
+     boolean supportsTaskbar() {
++        // P8 build99: tablet Taskbar is opt-in (default OFF) to eliminate duplicate Launcher
++        // RenderThread frames and free 1 of MSM8953's 4 hardware SDE composition pipes.
++        if (!mP8TabletTaskbarEnabled) {
++            return false;
++        }
+         // Enable for tablets, unfolded state on a foldable device, (non handheld AND flag is set),
+         // or handheld when enableTaskbarOnPhones() returns true.
+         boolean foldedOrPhone = !mIsPhone || enableTaskbarOnPhones();
+diff --git a/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java b/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java
+index b1c6455a6e57..8f3148292ef4 100644
+--- a/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java
++++ b/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java
+@@ -116,6 +116,7 @@ public class ImageWallpaper extends WallpaperService {
+         private final WallpaperLocalColorExtractor mWallpaperLocalColorExtractor;
+         private SurfaceHolder mSurfaceHolder;
+         private boolean mDrawn = false;
++        private int mDrawnRotation = -1;
+         @VisibleForTesting
+         static final int MIN_SURFACE_WIDTH = 128;
+         @VisibleForTesting
+@@ -241,6 +242,8 @@ public class ImageWallpaper extends WallpaperService {
+                 synchronized (mSurfaceLock) {
+                     mSurfaceHolder = null;
+                 }
++                mDrawn = false;
++                mDrawnRotation = -1;
+                 return;
+             }
+             mLongExecutor.execute(this::onSurfaceDestroyedSynchronized);
+@@ -249,6 +252,8 @@ public class ImageWallpaper extends WallpaperService {
+         private void onSurfaceDestroyedSynchronized() {
+             synchronized (mLock) {
+                 mSurfaceHolder = null;
++                mDrawn = false;
++                mDrawnRotation = -1;
+             }
+         }
+ 
+@@ -271,9 +276,33 @@ public class ImageWallpaper extends WallpaperService {
+             mLongExecutor.execute(this::drawFrameSynchronized);
+         }
+ 
++        private int getCurrentDisplayRotation() {
++            Context displayContext = getDisplayContext();
++            if (displayContext != null && displayContext.getDisplay() != null) {
++                return displayContext.getDisplay().getRotation();
++            }
++            return mDrawnRotation;
++        }
++
+         private void drawFrameSynchronized() {
+             synchronized (mLock) {
+-                if (mDrawn) return;
++                final int currentRotation = getCurrentDisplayRotation();
++                if (mDrawn && mDrawnRotation == currentRotation) return;
++                if (mDrawn && mDrawnRotation != currentRotation) {
++                    // Destroy any cached HwuiContext so the next lockHardwareCanvas() creates
++                    // an EGL surface with the latest BLASTBufferQueue transform hint and
++                    // pre-rotates the static wallpaper buffer for the new display orientation.
++                    if (fixImageWallpaperCrashSurfaceAlreadyReleased()) {
++                        synchronized (mSurfaceLock) {
++                            if (mSurfaceHolder != null) {
++                                mSurfaceHolder.getSurface().hwuiDestroy();
++                            }
++                        }
++                    } else if (mSurfaceHolder != null) {
++                        mSurfaceHolder.getSurface().hwuiDestroy();
++                    }
++                    mDrawn = false;
++                }
+                 drawFrameInternal();
+             }
+         }
+@@ -325,6 +354,7 @@ public class ImageWallpaper extends WallpaperService {
+                 try {
+                     canvas.drawBitmap(bitmap, null, dest, null);
+                     mDrawn = true;
++                    mDrawnRotation = getCurrentDisplayRotation();
+                 } finally {
+                     surface.unlockCanvasAndPost(canvas);
+                 }
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+index 9128b81c89c7..500b56149224 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -8358,7 +8358,8 @@ public class ActivityManagerService extends IActivityManager.Stub
+                 if (uiFirst != null) {
+                     uiFirst.onRenderThreadRegistered(pid, tid,
+                             proc.mState.getCurrentSchedulingGroup()
+-                                    == ProcessList.SCHED_GROUP_TOP_APP);
++                                    == ProcessList.SCHED_GROUP_TOP_APP
++                                    || proc.mState.getCachedIsHomeProcess());
+                 }
+                 // promote to FIFO now
+                 if (proc.mState.getCurrentSchedulingGroup() == ProcessList.SCHED_GROUP_TOP_APP) {
+diff --git a/services/core/java/com/android/server/am/OomAdjuster.java b/services/core/java/com/android/server/am/OomAdjuster.java
+index e5db0bcf09b0..efac66dc2fac 100644
+--- a/services/core/java/com/android/server/am/OomAdjuster.java
++++ b/services/core/java/com/android/server/am/OomAdjuster.java
+@@ -2250,7 +2250,10 @@ public class OomAdjuster {
+                 // This process is hosting what we currently consider to be the
+                 // home app, so we don't want to let it go into the background.
+                 adj = HOME_APP_ADJ;
+-                schedGroup = SCHED_GROUP_BACKGROUND;
++                // P8 build99: keep the active home launcher in SCHED_GROUP_DEFAULT (all 8 cores)
++                // instead of SCHED_GROUP_BACKGROUND (2 cores 0-1) so Quickstep swipe-home and
++                // recents gestures start with zero CPU starvation on frame 1.
++                schedGroup = SCHED_GROUP_DEFAULT;
+                 state.setAdjType("home");
+                 if (DEBUG_OOM_ADJ_REASON || logUid == appUid) {
+                     reportOomAdjMessageLocked(TAG_OOM_ADJ, "Raise adj to home: " + app);
+@@ -3660,13 +3663,14 @@ public class OomAdjuster {
+             }
+             final boolean wasTopApp = oldSchedGroup == SCHED_GROUP_TOP_APP;
+             final boolean isTopApp = curSchedGroup == SCHED_GROUP_TOP_APP;
+-            if (isTopApp != wasTopApp) {
++            final boolean isHomeProc = state.getCachedIsHomeProcess();
++            if (isTopApp != wasTopApp || isHomeProc) {
+                 final P8UiFirstManager uiFirst = mService.mP8UiFirstManager;
+                 if (uiFirst != null) {
+                     uiFirst.onProcessSchedGroupChanged(
+-                            app.getPid(), app.getRenderThreadTid(), isTopApp);
++                            app.getPid(), app.getRenderThreadTid(), isTopApp || isHomeProc);
+                 }
+-                if (isTopApp) {
++                if (isTopApp && !wasTopApp) {
+                     final P8OneMindManager oneMind = mService.mP8OneMindManager;
+                     if (oneMind != null) {
+                         oneMind.onAppEnteringTopApp(app);
+diff --git a/services/core/java/com/android/server/wm/WallpaperController.java b/services/core/java/com/android/server/wm/WallpaperController.java
+index 7565b5d9fd4e..3d57eb0da405 100644
+--- a/services/core/java/com/android/server/wm/WallpaperController.java
++++ b/services/core/java/com/android/server/wm/WallpaperController.java
+@@ -35,15 +35,20 @@ import static com.android.server.wm.WindowManagerService.H.WALLPAPER_DRAW_PENDIN
+ import static com.android.window.flags.Flags.multiCrop;
+ 
+ import android.annotation.Nullable;
++import android.content.ContentResolver;
+ import android.content.res.Resources;
++import android.database.ContentObserver;
+ import android.graphics.Bitmap;
+ import android.graphics.Point;
+ import android.graphics.Rect;
++import android.net.Uri;
+ import android.os.Bundle;
+ import android.os.Debug;
+ import android.os.IBinder;
+ import android.os.RemoteException;
+ import android.os.SystemClock;
++import android.os.UserHandle;
++import android.provider.Settings;
+ import android.util.ArraySet;
+ import android.util.MathUtils;
+ import android.util.Slog;
+@@ -71,6 +76,7 @@ import java.util.function.Consumer;
+  */
+ class WallpaperController {
+     private static final String TAG = TAG_WITH_CLASS_NAME ? "WallpaperController" : TAG_WM;
++    private static final String SETTING_WALLPAPER_ZOOM_ENABLED = "p8_wallpaper_zoom_enabled";
+     private WindowManagerService mService;
+     private WallpaperCropUtils mWallpaperCropUtils = null;
+     private DisplayContent mDisplayContent;
+@@ -86,6 +92,7 @@ class WallpaperController {
+     private WindowState mPrevWallpaperTarget = null;
+ 
+     private float mLastWallpaperZoomOut = 0;
++    private volatile boolean mWallpaperZoomEnabled = false;
+ 
+     // Whether COMMAND_FREEZE was dispatched.
+     private boolean mLastFrozen = false;
+@@ -223,6 +230,46 @@ class WallpaperController {
+         mMaxWallpaperScale = resources.getFloat(R.dimen.config_wallpaperMaxScale);
+         mShouldOffsetWallpaperCenter = resources.getBoolean(
+                 com.android.internal.R.bool.config_offsetWallpaperToCenterOfLargestDisplay);
++        initWallpaperZoomSetting();
++    }
++
++    private void initWallpaperZoomSetting() {
++        final ContentResolver resolver = mService.mContext != null
++                ? mService.mContext.getContentResolver() : null;
++        if (resolver == null) {
++            return;
++        }
++        mWallpaperZoomEnabled = readWallpaperZoomSetting(resolver);
++        try {
++            final Uri uri = Settings.Secure.getUriFor(SETTING_WALLPAPER_ZOOM_ENABLED);
++            resolver.registerContentObserver(uri, false, new ContentObserver(mService.mH) {
++                @Override
++                public void onChange(boolean selfChange) {
++                    final boolean enabled = readWallpaperZoomSetting(resolver);
++                    if (enabled == mWallpaperZoomEnabled) {
++                        return;
++                    }
++                    mWallpaperZoomEnabled = enabled;
++                    synchronized (mService.mGlobalLock) {
++                        for (int i = mWallpaperTokens.size() - 1; i >= 0; i--) {
++                            mWallpaperTokens.get(i).updateWallpaperOffset(false);
++                        }
++                        mService.mWindowPlacerLocked.requestTraversal();
++                    }
++                }
++            }, UserHandle.USER_ALL);
++        } catch (RuntimeException e) {
++            Slog.w(TAG, "Unable to observe " + SETTING_WALLPAPER_ZOOM_ENABLED, e);
++        }
++    }
++
++    private static boolean readWallpaperZoomSetting(ContentResolver resolver) {
++        try {
++            return Settings.Secure.getIntForUser(
++                    resolver, SETTING_WALLPAPER_ZOOM_ENABLED, 0, UserHandle.USER_CURRENT) != 0;
++        } catch (RuntimeException e) {
++            return false;
++        }
+     }
+ 
+     void resetLargestDisplay(Display display) {
+@@ -594,6 +641,9 @@ class WallpaperController {
+         if (Float.compare(window.mWallpaperZoomOut, zoom) != 0) {
+             window.mWallpaperZoomOut = zoom;
+             computeLastWallpaperZoomOut();
++            if (!mWallpaperZoomEnabled) {
++                return;
++            }
+             for (int i = mWallpaperTokens.size() - 1; i >= 0; i--) {
+                 final WallpaperWindowToken token = mWallpaperTokens.get(i);
+                 token.updateWallpaperOffset(false);
+@@ -1090,6 +1140,9 @@ class WallpaperController {
+ 
+ 
+     private float zoomOutToScale(float zoomOut) {
++        if (!mWallpaperZoomEnabled) {
++            return 1f;
++        }
+         return MathUtils.lerp(mMinWallpaperScale, mMaxWallpaperScale, 1 - zoomOut);
+     }
+ 
+-- 
+2.53.0
+
