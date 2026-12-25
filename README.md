@@ -2,7 +2,8 @@
 
 联想 P8（`TB-8703F` APQ8053 Wi-Fi 版 / `TB-8703N` MSM8953 LTE 版，3 GB RAM / 16 GB eMMC，锁 Bootloader）的 **LineageOS 22.2（Android 15）** 完整可复现源码清单、上游补丁与构建/刷机/TWRP 补签脚本。
 
-基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build96）：
+基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build98）：
+- **桌面 / 多任务掉帧修复（build98）**：SurfaceFlinger 从过紧的 WorkDuration 回退 AOSP PhaseOffsets（`debug.sf.use_phase_offsets_as_durations=0`），解决 Adreno 506 上 app+SF 预算超 90 Hz 单帧 VSYNC 导致的回绕与漏帧；TB-8703F 真机 A/B 实测 90 Hz 多任务 janky 由 58.5% 降至 26.8–29.0%，抽屉 janky 由 74.1% 降至 36.4–37.0%，60 Hz 同步大幅改善
 - **原厂级杜比与流畅度优化（build95/96）**：修复重复挂载 DAP 导致的破音并恢复原厂 `acdb_id=15` 扬声器路径与 20 段调音，取消 `-6 dB` 上限、关闭 `compressed_offload` 硬件直通使全部媒体经杜比处理；新增独立 Material 3 `P8Dolby`（实时 20 段频谱、频谱滑动均衡器、4 档 IEQ）；Lawnchair 改为 AOT `speed` 预编译、松手后续频 `350 ms`、调优 GPU/CPU 频点与后台进程上限；APQ Wi-Fi 版停用基带服务并优化息屏空闲降频
 - **自动隐藏顶部窗口把手与底部手势条（build97）**：新增 `Settings.Secure p8_auto_hide_handle_bars`（默认开启）与「设置 → 显示」开关，无触控 3 秒后淡出桌面顶部把手和底部手势条，触摸立即恢复
 - **深度休眠修复与动态 Wi-Fi BMPS（build94）**：禁用 `PMI8950 v2.0` 失效的 `pmi8950_vadc`（`0x3100`）与 `chg-temp-adc` 温区，消除 `qpnp_vadc_suspend_noirq` 返回 `-EBUSY` 导致整机无法深度休眠的问题；Prima Wi-Fi 驱动将 BMPS 严格绑定到系统 `SETSUSPENDMODE 1/0`（亮屏/低延迟锁保持 Full Power ~1.1 ms，息屏自动启用 BMPS + DTIM 3 省电）
