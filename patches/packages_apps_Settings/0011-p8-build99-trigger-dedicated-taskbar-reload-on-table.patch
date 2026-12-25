@@ -1,0 +1,27 @@
+From a5b9330031768cec9956d47718964ce6631b451a Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 26 Dec 2026 07:52:02 +0800
+Subject: [PATCH] p8-build99: trigger dedicated taskbar reload on tablet
+ Taskbar toggle
+
+Change-Id: I0424c8123fcb8a711543ead19b80eed8aba10f4c
+---
+ .../settings/p8/P8AutoHideHandleBarsPreferenceController.java   | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+index 82ee3eec118..c9d3ee0d03f 100644
+--- a/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
++++ b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+@@ -1315,7 +1315,7 @@ public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceCo
+                     taskbarPref.setSummary(on
+                             ? R.string.p8_lc_tablet_taskbar_summary_on
+                             : R.string.p8_lc_tablet_taskbar_summary_off);
+-                    LauncherBridge.reload(context, "");
++                    LauncherBridge.reload(context, "taskbar");
+                 }
+                 return ok;
+             });
+-- 
+2.53.0
+

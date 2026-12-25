@@ -1,0 +1,50 @@
+From 144e43e3daecbaf813c975e1b8577b6f5ba16ed8 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 26 Dec 2026 07:52:02 +0800
+Subject: [PATCH] p8-build99: stagger NavigationBar restore 300ms when
+ disabling tablet Taskbar
+
+Change-Id: I0446ed0f98e83bb03dd8250cc43d16bbe3675bea
+---
+ .../NavigationBarControllerImpl.java              | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java
+index 68665b726d79..21ef7eb8b160 100644
+--- a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java
+@@ -162,10 +162,12 @@ public class NavigationBarControllerImpl implements
+         mP8TabletTaskbarEnabled = Settings.Secure.getIntForUser(
+                 mContext.getContentResolver(), P8_TABLET_TASKBAR_KEY, 0,
+                 UserHandle.USER_CURRENT) != 0;
++        final Handler p8TaskbarHandler = new Handler(Looper.getMainLooper());
++        final Runnable p8TaskbarUpdate = () -> mExecutor.execute(this::updateNavbarForTaskbar);
+         mContext.getContentResolver().registerContentObserver(
+                 Settings.Secure.getUriFor(P8_TABLET_TASKBAR_KEY),
+                 false,
+-                new ContentObserver(new Handler(Looper.getMainLooper())) {
++                new ContentObserver(p8TaskbarHandler) {
+                     @Override
+                     public void onChange(boolean selfChange, Uri uri) {
+                         final boolean enabled = Settings.Secure.getIntForUser(
+@@ -173,7 +175,16 @@ public class NavigationBarControllerImpl implements
+                                 UserHandle.USER_CURRENT) != 0;
+                         if (enabled != mP8TabletTaskbarEnabled) {
+                             mP8TabletTaskbarEnabled = enabled;
+-                            mExecutor.execute(() -> updateNavbarForTaskbar());
++                            p8TaskbarHandler.removeCallbacks(p8TaskbarUpdate);
++                            if (enabled) {
++                                // Turning Taskbar ON: remove NavigationBar0 immediately so
++                                // Lawnchair's delayed Taskbar addition never collides on type 2019.
++                                p8TaskbarUpdate.run();
++                            } else {
++                                // Turning Taskbar OFF: give Lawnchair 300ms to remove Taskbar
++                                // before re-adding NavigationBar0 (type 2019).
++                                p8TaskbarHandler.postDelayed(p8TaskbarUpdate, 300L);
++                            }
+                         }
+                     }
+                 },
+-- 
+2.53.0
+
