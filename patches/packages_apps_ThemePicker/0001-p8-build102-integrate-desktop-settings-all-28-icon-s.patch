@@ -1,0 +1,608 @@
+From 57d6adb585250afbb1c4818cf0e7c42387ef74cb Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 26 Dec 2026 15:18:53 +0800
+Subject: [PATCH] p8(build102): integrate desktop settings & all 28 icon shapes
+ into native ThemePicker
+
+- Add all 20 built-in Lawnchair icon shapes (including Apple continuous-curvature iOS style,
+  Samsung One UI, sharp square, cylinder, egg, hexagon, rounded hexagon, octagon, diamond,
+  arch, leaf, stretched, flower, cloudy, heart, 4/7-sided cookies, clover, sunny, meow)
+  alongside all 8 LineageOS system overlays (28 shapes total) with live 6-icon previews.
+- Fix default Circle icon mask preview and sync both system overlays and launcher-only
+  shapes live with Lawnchair via content://app.lawnchair.nightly.grid_control.
+- Embed all 9 P8 desktop settings sections inside ThemePicker's Home screen tab below
+  Icon Shape, routing directly to the matching native Settings subpage.
+
+Change-Id: I42ef5703171ef8ab5ff8d7e5d53920304942fb86
+---
+ res/values-zh-rCN/strings.xml                 |  50 +++++++
+ res/values/strings.xml                        |  50 +++++++
+ .../model/iconshape/IconShapeManager.java     |  66 ++++++++-
+ .../model/iconshape/IconShapeOption.java      |  22 ++-
+ .../iconshape/IconShapeOptionProvider.java    | 130 +++++++++++++++++-
+ .../module/DefaultCustomizationSections.java  |  32 +++++
+ .../picker/iconshape/IconShapeFragment.java   |   7 +
+ .../section/MoreSettingsSectionController.kt  |  30 +++-
+ 8 files changed, 373 insertions(+), 14 deletions(-)
+
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index 1e5278bf..868c0bdb 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -152,4 +152,54 @@
+     <string name="scroll_forward_and_select" msgid="6156132388656395769">"向左滑动，选择另一个表盘"</string>
+     <string name="scroll_backward_and_select" msgid="5472202348434803757">"向右滑动，选择另一个表盘"</string>
+     <string name="custom_clocks_label" msgid="8168419717593569347">"自定义表盘"</string>
++
++    <!-- 联想 P8 统一图标形状名称 -->
++    <string name="p8_shape_default">圆形（默认）</string>
++    <string name="p8_shape_squircle">方圆形</string>
++    <string name="p8_shape_roundedrect">圆角矩形</string>
++    <string name="p8_shape_square">方形</string>
++    <string name="p8_shape_teardrop">水滴形</string>
++    <string name="p8_shape_pebble">鹅卵石</string>
++    <string name="p8_shape_taperedrect">切角矩形</string>
++    <string name="p8_shape_vessel">容器形</string>
++    <string name="p8_shape_cupertino">iOS 风格</string>
++    <string name="p8_shape_sammy">三星风格</string>
++    <string name="p8_shape_sharpsquare">直角方形</string>
++    <string name="p8_shape_cylinder">圆柱形</string>
++    <string name="p8_shape_egg">鹅蛋形</string>
++    <string name="p8_shape_hexagon">六边形</string>
++    <string name="p8_shape_roundedhexagon">圆角六边形</string>
++    <string name="p8_shape_octagon">八边形</string>
++    <string name="p8_shape_diamond">菱形</string>
++    <string name="p8_shape_arch">拱形</string>
++    <string name="p8_shape_leaf">树叶形</string>
++    <string name="p8_shape_stretched">对称水滴</string>
++    <string name="p8_shape_flower">花朵形</string>
++    <string name="p8_shape_cloudy">云朵形</string>
++    <string name="p8_shape_heart">心形</string>
++    <string name="p8_shape_fourcookie">四瓣曲奇</string>
++    <string name="p8_shape_complexclover">四叶草</string>
++    <string name="p8_shape_cookie">七瓣曲奇</string>
++    <string name="p8_shape_sunny">太阳花</string>
++    <string name="p8_shape_meow">猫耳形</string>
++
++    <!-- 联想 P8 整合桌面设置入口 -->
++    <string name="p8_tp_home_layout_title">主屏幕布局</string>
++    <string name="p8_tp_home_layout_desc">桌面网格行列、旋转、锁定布局、图标标签与小部件</string>
++    <string name="p8_tp_icons_title">图标包与主题外观</string>
++    <string name="p8_tp_icons_desc">第三方图标包、莫奈主题图标、深浅主题与通知计数</string>
++    <string name="p8_tp_dock_title">Dock 栏与任务栏</string>
++    <string name="p8_tp_dock_desc">底栏图标数量、搜索栏、背景透明度与平板底部任务栏</string>
++    <string name="p8_tp_drawer_title">应用抽屉与隐藏应用</string>
++    <string name="p8_tp_drawer_desc">抽屉列数、图标大小、不透明度、搜索栏与隐藏应用</string>
++    <string name="p8_tp_folders_title">文件夹</string>
++    <string name="p8_tp_folders_desc">文件夹列数、标签显示与背景不透明度</string>
++    <string name="p8_tp_smartspace_title">资讯一览</string>
++    <string name="p8_tp_smartspace_desc">主屏顶部日期、时间、电池状态与正在播放组件</string>
++    <string name="p8_tp_gestures_title">桌面手势</string>
++    <string name="p8_tp_gestures_desc">双击息屏、单指与双指上下滑手势</string>
++    <string name="p8_tp_recents_title">最近任务界面</string>
++    <string name="p8_tp_recents_desc">半透明背景、底部快捷按钮与全部清除</string>
++    <string name="p8_tp_more_desktop_title">更多桌面与流畅度设置</string>
++    <string name="p8_tp_more_desktop_desc">自动隐藏小白条、壁纸缩放与模糊、过渡动画速度与备份</string>
+ </resources>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 586117f1..1ec0e480 100755
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -574,4 +574,54 @@
+     [CHAR LIMIT=128].
+     -->
+     <string name="custom_clocks_label">Custom Clocks</string>
++
++    <!-- Lenovo P8 unified icon shape names -->
++    <string name="p8_shape_default">Circle (Default)</string>
++    <string name="p8_shape_squircle">Squircle</string>
++    <string name="p8_shape_roundedrect">Rounded rect</string>
++    <string name="p8_shape_square">Square</string>
++    <string name="p8_shape_teardrop">Teardrop</string>
++    <string name="p8_shape_pebble">Pebble</string>
++    <string name="p8_shape_taperedrect">Tapered rect</string>
++    <string name="p8_shape_vessel">Vessel</string>
++    <string name="p8_shape_cupertino">iOS style</string>
++    <string name="p8_shape_sammy">Samsung style</string>
++    <string name="p8_shape_sharpsquare">Sharp square</string>
++    <string name="p8_shape_cylinder">Cylinder</string>
++    <string name="p8_shape_egg">Egg</string>
++    <string name="p8_shape_hexagon">Hexagon</string>
++    <string name="p8_shape_roundedhexagon">Rounded hex</string>
++    <string name="p8_shape_octagon">Octagon</string>
++    <string name="p8_shape_diamond">Diamond</string>
++    <string name="p8_shape_arch">Arch</string>
++    <string name="p8_shape_leaf">Leaf</string>
++    <string name="p8_shape_stretched">Stretched</string>
++    <string name="p8_shape_flower">Flower</string>
++    <string name="p8_shape_cloudy">Cloudy</string>
++    <string name="p8_shape_heart">Heart</string>
++    <string name="p8_shape_fourcookie">4-sided cookie</string>
++    <string name="p8_shape_complexclover">Clover</string>
++    <string name="p8_shape_cookie">7-sided cookie</string>
++    <string name="p8_shape_sunny">Sunny</string>
++    <string name="p8_shape_meow">Meow</string>
++
++    <!-- Lenovo P8 integrated desktop settings sections in Home screen tab -->
++    <string name="p8_tp_home_layout_title">Home screen layout</string>
++    <string name="p8_tp_home_layout_desc">Grid rows &amp; columns, rotation, lock layout, icon labels &amp; widgets</string>
++    <string name="p8_tp_icons_title">Icon pack &amp; desktop theme</string>
++    <string name="p8_tp_icons_desc">Icon packs, themed icons, desktop light/dark theme &amp; badge count</string>
++    <string name="p8_tp_dock_title">Dock &amp; taskbar</string>
++    <string name="p8_tp_dock_desc">Dock icon count, search bar, background opacity &amp; tablet taskbar</string>
++    <string name="p8_tp_drawer_title">App drawer &amp; hidden apps</string>
++    <string name="p8_tp_drawer_desc">Drawer columns, icon size, opacity, search bar &amp; hidden apps</string>
++    <string name="p8_tp_folders_title">Folders</string>
++    <string name="p8_tp_folders_desc">Folder columns, icon labels &amp; background opacity</string>
++    <string name="p8_tp_smartspace_title">At a Glance</string>
++    <string name="p8_tp_smartspace_desc">Date, clock, battery status &amp; now playing widget</string>
++    <string name="p8_tp_gestures_title">Desktop gestures</string>
++    <string name="p8_tp_gestures_desc">Double-tap to sleep, single &amp; two-finger swipe actions</string>
++    <string name="p8_tp_recents_title">Recents overview</string>
++    <string name="p8_tp_recents_desc">Translucent background, bottom quick actions &amp; Clear all</string>
++    <string name="p8_tp_more_desktop_title">More desktop &amp; smoothness settings</string>
++    <string name="p8_tp_more_desktop_desc">Auto-hide handle bars, wallpaper zoom/blur, animation speed &amp; backup</string>
+ </resources>
+diff --git a/src/com/android/customization/model/iconshape/IconShapeManager.java b/src/com/android/customization/model/iconshape/IconShapeManager.java
+index 3ab510cb..c437aee7 100644
+--- a/src/com/android/customization/model/iconshape/IconShapeManager.java
++++ b/src/com/android/customization/model/iconshape/IconShapeManager.java
+@@ -19,6 +19,8 @@ import static com.android.customization.model.ResourceConstants.ANDROID_PACKAGE;
+ import static com.android.customization.model.ResourceConstants.OVERLAY_CATEGORY_SHAPE;
+ 
+ import android.content.Context;
++import android.net.Uri;
++import android.os.Bundle;
+ import android.os.UserHandle;
+ import android.provider.Settings;
+ import android.util.Log;
+@@ -28,6 +30,7 @@ import androidx.annotation.Nullable;
+ 
+ import com.android.customization.model.CustomizationManager;
+ import com.android.customization.model.theme.OverlayManagerCompat;
++import com.android.themepicker.R;
+ 
+ import java.util.List;
+ 
+@@ -41,7 +44,10 @@ public class IconShapeManager implements CustomizationManager<IconShapeOption> {
+     private IconShapeOption mActiveOption;
+     private OverlayManagerCompat mOverlayManager;
+     private IconShapeOptionProvider mProvider;
++    private String mActiveLauncherShape = "system";
+     private static final String TAG = "IconShapeManager";
++    private static final Uri LAUNCHER_BRIDGE_URI =
++            Uri.parse("content://app.lawnchair.nightly.grid_control");
+     private static final String KEY_STATE_CURRENT_SELECTION = "IconShapeManager.currentSelection";
+ 
+     IconShapeManager(Context context, OverlayManagerCompat overlayManager, IconShapeOptionProvider provider) {
+@@ -57,8 +63,25 @@ public class IconShapeManager implements CustomizationManager<IconShapeOption> {
+ 
+     @Override
+     public void apply(IconShapeOption option, @Nullable Callback callback) {
++        if (option.isLauncherOnly()) {
++            String key = option.getLauncherShapeKey();
++            boolean ok = setLauncherShapeKey(key);
++            if (!ok) {
++                Toast.makeText(mContext, R.string.something_went_wrong, Toast.LENGTH_SHORT).show();
++                if (callback != null) {
++                    callback.onError(null);
++                }
++                return;
++            }
++            mActiveLauncherShape = key;
++            mActiveOption = option;
++            if (callback != null) {
++                callback.onSuccess();
++            }
++            return;
++        }
+         if (!persistOverlay(option)) {
+-            Toast failed = Toast.makeText(mContext, "Failed to apply font, reboot to try again.", Toast.LENGTH_SHORT);
++            Toast failed = Toast.makeText(mContext, "Failed to apply icon shape, reboot to try again.", Toast.LENGTH_SHORT);
+             failed.show();
+             if (callback != null) {
+                 callback.onError(null);
+@@ -66,7 +89,6 @@ public class IconShapeManager implements CustomizationManager<IconShapeOption> {
+             return;
+         }
+         if (option.getPackageName() == null) {
+-            if (mActiveOption.getPackageName() == null) return;
+             for (String overlay : mOverlayManager.getOverlayPackagesForCategory(
+                     OVERLAY_CATEGORY_SHAPE, UserHandle.myUserId(), ANDROID_PACKAGE)) {
+                 mOverlayManager.disableOverlay(overlay, UserHandle.myUserId());
+@@ -74,6 +96,9 @@ public class IconShapeManager implements CustomizationManager<IconShapeOption> {
+         } else {
+             mOverlayManager.setEnabledExclusiveInCategory(option.getPackageName(), UserHandle.myUserId());
+         }
++        // Keep Lawnchair synced to "system" so System & Desktop always share the exact same overlay shape
++        setLauncherShapeKey("system");
++        mActiveLauncherShape = "system";
+         if (callback != null) {
+             callback.onSuccess();
+         }
+@@ -82,6 +107,7 @@ public class IconShapeManager implements CustomizationManager<IconShapeOption> {
+ 
+     @Override
+     public void fetchOptions(OptionsFetchedListener<IconShapeOption> callback, boolean reload) {
++        refreshActiveLauncherShapeKey();
+         List<IconShapeOption> options = mProvider.getOptions();
+         for (IconShapeOption option : options) {
+             if (option.isActive(this)) {
+@@ -92,6 +118,42 @@ public class IconShapeManager implements CustomizationManager<IconShapeOption> {
+         callback.onOptionsLoaded(options);
+     }
+ 
++    public String getActiveLauncherShapeKey() {
++        return mActiveLauncherShape != null ? mActiveLauncherShape : "system";
++    }
++
++    private void refreshActiveLauncherShapeKey() {
++        try {
++            Bundle res = mContext.getContentResolver().call(
++                    LAUNCHER_BRIDGE_URI, "p8_get_all", null, null);
++            if (res != null && res.getBoolean("ok", false)) {
++                String shape = res.getString("ds:icon_shape", "system");
++                mActiveLauncherShape = (shape != null && !shape.isEmpty()) ? shape : "system";
++                return;
++            }
++        } catch (Throwable t) {
++            Log.w(TAG, "Failed to read launcher icon_shape", t);
++        }
++        mActiveLauncherShape = "system";
++    }
++
++    private boolean setLauncherShapeKey(String key) {
++        try {
++            Bundle extras = new Bundle();
++            extras.putString("key", "icon_shape");
++            extras.putString("type", "string");
++            extras.putString("value", key);
++            Bundle res = mContext.getContentResolver().call(
++                    LAUNCHER_BRIDGE_URI, "p8_set_ds", null, extras);
++            mContext.getContentResolver().call(
++                    LAUNCHER_BRIDGE_URI, "p8_reload", "icons", null);
++            return res != null && res.getBoolean("ok", false);
++        } catch (Throwable t) {
++            Log.w(TAG, "Failed to update launcher icon_shape=" + key, t);
++            return false;
++        }
++    }
++
+     public OverlayManagerCompat getOverlayManager() {
+         return mOverlayManager;
+     }
+diff --git a/src/com/android/customization/model/iconshape/IconShapeOption.java b/src/com/android/customization/model/iconshape/IconShapeOption.java
+index 24c9d8f9..4356dbfb 100644
+--- a/src/com/android/customization/model/iconshape/IconShapeOption.java
++++ b/src/com/android/customization/model/iconshape/IconShapeOption.java
+@@ -101,15 +101,35 @@ public class IconShapeOption implements CustomizationOption<IconShapeOption> {
+         view.setContentDescription(mTitle);
+     }
+ 
++    public static final String LAUNCHER_SHAPE_PREFIX = "lawnchair:";
++
+     @Override
+     public boolean isActive(CustomizationManager<IconShapeOption> manager) {
+         IconShapeManager iconManager = (IconShapeManager) manager;
++        String activeLauncherShape = iconManager.getActiveLauncherShapeKey();
++        if (isLauncherOnly()) {
++            return getLauncherShapeKey().equals(activeLauncherShape);
++        }
++        if (activeLauncherShape != null
++                && !activeLauncherShape.isEmpty()
++                && !"system".equals(activeLauncherShape)) {
++            return false;
++        }
+         OverlayManagerCompat overlayManager = iconManager.getOverlayManager();
+-
+         return Objects.equals(mOverlayPackage,
+                 overlayManager.getEnabledPackageName(ANDROID_PACKAGE, OVERLAY_CATEGORY_SHAPE));
+     }
+ 
++    public boolean isLauncherOnly() {
++        return mOverlayPackage != null && mOverlayPackage.startsWith(LAUNCHER_SHAPE_PREFIX);
++    }
++
++    public String getLauncherShapeKey() {
++        return isLauncherOnly()
++                ? mOverlayPackage.substring(LAUNCHER_SHAPE_PREFIX.length())
++                : "system";
++    }
++
+     @Override
+     public int getLayoutResId() {
+         return R.layout.theme_shape_option;
+diff --git a/src/com/android/customization/model/iconshape/IconShapeOptionProvider.java b/src/com/android/customization/model/iconshape/IconShapeOptionProvider.java
+index 4b61e70d..9c282705 100644
+--- a/src/com/android/customization/model/iconshape/IconShapeOptionProvider.java
++++ b/src/com/android/customization/model/iconshape/IconShapeOptionProvider.java
+@@ -45,11 +45,25 @@ import com.android.customization.widget.DynamicAdaptiveIconDrawable;
+ import com.android.themepicker.R;
+ 
+ import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.HashMap;
+ import java.util.List;
++import java.util.Map;
+ 
+ public class IconShapeOptionProvider {
+ 
+     private static final String TAG = "IconShapeOptionProvider";
++    private static final String DEFAULT_CIRCLE_MASK =
++            "M50 0A50 50,0,1,1,50 100A50 50,0,1,1,50 0";
++    private static final List<String> SYSTEM_SHAPE_ORDER = Arrays.asList(
++            "com.android.theme.icon.squircle",
++            "com.android.theme.icon.roundedrect",
++            "com.android.theme.icon.square",
++            "com.android.theme.icon.teardrop",
++            "com.android.theme.icon.pebble",
++            "com.android.theme.icon.taperedrect",
++            "com.android.theme.icon.vessel");
+ 
+     private Context mContext;
+     private final List<String> mOverlayPackages;
+@@ -76,12 +90,22 @@ public class IconShapeOptionProvider {
+ 
+     private void loadOptions() {
+         addDefault();
+-        for (String overlayPackage : mOverlayPackages) {
++        Map<String, Integer> orderMap = new HashMap<>();
++        for (int i = 0; i < SYSTEM_SHAPE_ORDER.size(); i++) {
++            orderMap.put(SYSTEM_SHAPE_ORDER.get(i), i);
++        }
++        List<String> sortedOverlays = new ArrayList<>(mOverlayPackages);
++        Collections.sort(sortedOverlays, (a, b) -> {
++            int ia = orderMap.containsKey(a) ? orderMap.get(a) : 999;
++            int ib = orderMap.containsKey(b) ? orderMap.get(b) : 999;
++            return ia != ib ? Integer.compare(ia, ib) : a.compareTo(b);
++        });
++        for (String overlayPackage : sortedOverlays) {
+             try {
+                 Path path = loadPath(mContext.getPackageManager()
+                         .getResourcesForApplication(overlayPackage), overlayPackage);
+-                PackageManager pm = mContext.getPackageManager();
+-                String label = pm.getApplicationInfo(overlayPackage, 0).loadLabel(pm).toString();
++                if (path == null) continue;
++                String label = resolveSystemShapeLabel(overlayPackage);
+                 mOptions.add(new IconShapeOption(overlayPackage, label, path,
+                         createShapeDrawable(path), getShapedAppIcons(path)));
+             } catch (NameNotFoundException | NotFoundException e) {
+@@ -89,15 +113,109 @@ public class IconShapeOptionProvider {
+                         overlayPackage), e);
+             }
+         }
++        addLauncherExtraShapes();
+     }
+ 
+     private void addDefault() {
+-        Resources system = Resources.getSystem();
+-        Path path = loadPath(system, ANDROID_PACKAGE);
+-        mOptions.add(new IconShapeOption(null, mContext.getString(R.string.default_theme_title), path,
++        Path path = PathParser.createPathFromPathData(DEFAULT_CIRCLE_MASK);
++        if (path == null) {
++            Resources system = Resources.getSystem();
++            path = loadPath(system, ANDROID_PACKAGE);
++        }
++        mOptions.add(new IconShapeOption(null, mContext.getString(R.string.p8_shape_default), path,
+                 createShapeDrawable(path), getShapedAppIcons(path)));
+     }
+ 
++    private String resolveSystemShapeLabel(String pkg) {
++        if ("com.android.theme.icon.squircle".equals(pkg)) {
++            return mContext.getString(R.string.p8_shape_squircle);
++        }
++        if ("com.android.theme.icon.roundedrect".equals(pkg)) {
++            return mContext.getString(R.string.p8_shape_roundedrect);
++        }
++        if ("com.android.theme.icon.square".equals(pkg)) {
++            return mContext.getString(R.string.p8_shape_square);
++        }
++        if ("com.android.theme.icon.teardrop".equals(pkg)) {
++            return mContext.getString(R.string.p8_shape_teardrop);
++        }
++        if ("com.android.theme.icon.pebble".equals(pkg)) {
++            return mContext.getString(R.string.p8_shape_pebble);
++        }
++        if ("com.android.theme.icon.taperedrect".equals(pkg)) {
++            return mContext.getString(R.string.p8_shape_taperedrect);
++        }
++        if ("com.android.theme.icon.vessel".equals(pkg)) {
++            return mContext.getString(R.string.p8_shape_vessel);
++        }
++        try {
++            PackageManager pm = mContext.getPackageManager();
++            return pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString();
++        } catch (NameNotFoundException e) {
++            return pkg;
++        }
++    }
++
++    private void addLauncherExtraShapes() {
++        // Popular OS / geometric styles first (iOS Cupertino, Samsung One UI, Sharp square)
++        addLauncherShape("cupertino", R.string.p8_shape_cupertino,
++                "M50,0L65.14,0C75.17,0 80.19,0 85.6,1.71C91.5,3.86 96.14,8.5 98.29,14.4C100,19.81 100,24.83 100,34.86L100,65.14C100,75.17 100,80.19 98.29,85.6C96.14,91.5 91.5,96.14 85.6,98.29C80.19,100 75.17,100 65.14,100L34.86,100C24.83,100 19.81,100 14.4,98.29C8.5,96.14 3.86,91.5 1.71,85.6C0,80.19 0,75.17 0,65.14L0,34.86C0,24.83 0,19.81 1.71,14.4C3.86,8.5 8.5,3.86 14.4,1.71C19.81,0 24.83,0 34.86,0Z");
++        addLauncherShape("sammy", R.string.p8_shape_sammy,
++                "M0,50C0,7.01 22.16,0 50,0L50,0C77.84,0 100,7.01 100,50L100,50C100,92.99 77.84,100 50,100L50,100C22.16,100 0,92.99 0,50Z");
++        addLauncherShape("sharpSquare", R.string.p8_shape_sharpsquare,
++                "M0,0H100V100H0Z");
++        addLauncherShape("cylinder", R.string.p8_shape_cylinder,
++                "M0,30C0,13.43 22.39,0 50,0L50,0C77.61,0 100,13.43 100,30L100,70C100,86.57 77.61,100 50,100L50,100C22.39,100 0,86.57 0,70Z");
++        addLauncherShape("egg", R.string.p8_shape_egg,
++                "M0,50C0,22.39 22.39,0 50,0L50,0C77.61,0 100,22.39 100,50L100,62.5C100,83.21 83.21,100 62.5,100L37.5,100C16.79,100 0,83.21 0,62.5Z");
++        addLauncherShape("hexagon", R.string.p8_shape_hexagon,
++                "M6.7,25L50,0L93.3,25V75L50,100L6.7,75Z");
++        addLauncherShape("roundedhexagon", R.string.p8_shape_roundedhexagon,
++                "M4.8 33V67c0 5.8 3 11 8 13.7l29.4 17c4.9 2.7 11 2.7 15.9 0l29.4 -17c4.9 -2.7 8 -8 8 -13.7V33c0 -5.8 -3 -11 -8 -13.7l-29.4 -17c-4.9 -2.7 -11 -2.7 -15.9 0l-29.7 17C7.8 22.2 4.8 27.5 4.8 33z");
++        addLauncherShape("octagon", R.string.p8_shape_octagon,
++                "M0,25L25,0H75L100,25V75L75,100H25L0,75Z");
++        addLauncherShape("diamond", R.string.p8_shape_diamond,
++                "M0,50L50,0L100,50L50,100Z");
++        addLauncherShape("arch", R.string.p8_shape_arch,
++                "M50 0C77.614 0 100 22.386 100 50C100 85.471 100 86.476 99.9 87.321 99.116 93.916 93.916 99.116 87.321 99.9 86.476 100 85.471 100 83.46 100H16.54C14.529 100 13.524 100 12.679 99.9 6.084 99.116 .884 93.916 .1 87.321 0 86.476 0 85.471 0 83.46L0 50C0 22.386 22.386 0 50 0Z");
++        addLauncherShape("leaf", R.string.p8_shape_leaf,
++                "M0,0h67.3C85.3,0,100,14.7,100,32.7v67.3H32.7c-18,0-32.7-14.7-32.7-32.7L0,0z");
++        addLauncherShape("stretched", R.string.p8_shape_stretched,
++                "M100,50 C100,77 77,100 50,100 L10,100 C4,100 0,96 0,90 L0,50 C0,22 22,0 50,0 L90,0 C96,0 100,4 100,10 L100,50 Z");
++        addLauncherShape("flower", R.string.p8_shape_flower,
++                "M50,0 C60.6,0 69.9,5.3 75.6,13.5 78.5,17.8 82.3,21.5 86.6,24.5 94.7,30.1 100,39.4 100,50 100,60.6 94.7,69.9 86.5,75.6 82.2,78.5 78.5,82.3 75.5,86.6 69.9,94.7 60.6,100 50,100 39.4,100 30.1,94.7 24.4,86.5 21.5,82.2 17.7,78.5 13.4,75.5 5.3,69.9 0,60.6 0,50 0,39.4 5.3,30.1 13.5,24.4 17.8,21.5 21.5,17.7 24.5,13.4 30.1,5.3 39.4,0 50,0 Z");
++        addLauncherShape("cloudy", R.string.p8_shape_cloudy,
++                "M4,50 C2,45 0,39 0,33 C0,15 15,0 33,0 C39,0 45,2 50,4 C55,2 61,0 67,0 C85,0 100,15 100,33 C100,39 98,45 96,50 C98,55 100,61 100,66 C100,85 85,100 66,100 C61,100 55,98 50,96 C45,98 39,100 33,100 C15,100 0,85 0,66 C0,61 2,55 3,50 Z");
++        addLauncherShape("heart", R.string.p8_shape_heart,
++                "M50,20 C45,0 30,0 25,0 20,0 0,5 0,34 0,72 40,97 50,100 60,97 100,72 100,34 100,5 80,0 75,0 70,0 55,0 50,20 Z");
++        addLauncherShape("foursidedcookie", R.string.p8_shape_fourcookie,
++                "M39.888,4.517C46.338 7.319 53.662 7.319 60.112 4.517L63.605 3C84.733 -6.176 106.176 15.268 97 36.395L95.483 39.888C92.681 46.338 92.681 53.662 95.483 60.112L97 63.605C106.176 84.732 84.733 106.176 63.605 97L60.112 95.483C53.662 92.681 46.338 92.681 39.888 95.483L36.395 97C15.267 106.176 -6.176 84.732 3 63.605L4.517 60.112C7.319 53.662 7.319 46.338 4.517 39.888L3 36.395C -6.176 15.268 15.267 -6.176 36.395 3Z");
++        addLauncherShape("complexclover", R.string.p8_shape_complexclover,
++                "M 49.85 6.764 L 50.013 6.971 L 50.175 6.764 C 53.422 2.635 58.309 0.207 63.538 0.207 C 65.872 0.207 68.175 0.692 70.381 1.648 L 71.79 2.264 L 71.792 2.265 A 3.46 3.46 0 0 0 74.515 2.265 L 74.517 2.264 L 75.926 1.652 A 17.1 17.1 0 0 1 82.769 0.207 C 88.495 0.207 93.824 3.117 97.022 7.989 C 100.21 12.848 100.697 18.712 98.36 24.087 L 97.749 25.496 V 25.497 A 3.45 3.45 0 0 0 97.749 28.222 V 28.223 L 98.36 29.632 C 100.697 35.007 100.207 40.871 97.022 45.73 A 17.5 17.5 0 0 1 93.264 49.838 L 93.06 50 L 93.264 50.162 A 17.5 17.5 0 0 1 97.022 54.27 C 100.21 59.129 100.697 64.993 98.36 70.368 V 71.778 A 3.45 3.45 0 0 0 97.749 74.503 V 74.504 L 98.36 75.913 C 100.697 81.288 100.207 87.152 97.022 92.011 C 93.824 96.883 88.495 99.793 82.769 99.793 C 80.435 99.793 78.132 99.308 75.926 98.348 L 74.517 97.736 H 74.515 A 3.5 3.5 0 0 0 73.153 97.455 C 72.682 97.455 72.225 97.552 71.792 97.736 H 71.79 L 70.381 98.348 A 17.1 17.1 0 0 1 63.538 99.793 C 58.309 99.793 53.422 97.365 50.175 93.236 L 50.013 93.029 L 49.85 93.236 C 46.603 97.365 41.717 99.793 36.488 99.793 C 34.154 99.793 31.851 99.308 29.645 98.348 L 28.236 97.736 H 28.234 A 3.5 3.5 0 0 0 26.872 97.455 C 26.401 97.455 25.944 97.552 25.511 97.736 H 25.509 L 24.1 98.348 A 17.1 17.1 0 0 1 17.257 99.793 C 11.53 99.793 6.202 96.883 3.004 92.011 C -0.181 87.152 -0.671 81.288 1.661 75.913 L 2.277 74.504 V 74.503 A 3.45 3.45 0 0 0 2.277 71.778 V 71.777 L 1.665 70.368 C -0.671 64.993 -0.181 59.129 3.004 54.274 A 17.5 17.5 0 0 1 6.761 50.162 L 6.965 50 L 6.761 49.838 A 17.5 17.5 0 0 1 3.004 45.73 C -0.181 40.871 -0.671 35.007 1.665 29.632 L 2.277 28.223 V 28.222 A 3.45 3.45 0 0 0 2.277 25.497 V 25.496 L 1.665 24.087 C -0.671 18.712 -0.181 12.848 3.004 7.994 V 7.993 C 6.202 3.117 11.53 0.207 17.257 0.207 C 19.591 0.207 21.894 0.692 24.1 1.652 L 25.509 2.264 L 25.511 2.265 A 3.46 3.46 0 0 0 28.234 2.265 L 28.236 2.264 L 29.645 1.652 A 17.1 17.1 0 0 1 36.488 0.207 C 41.717 0.207 46.603 2.635 49.85 6.764 Z");
++        addLauncherShape("sevensidedcookie", R.string.p8_shape_cookie,
++                "M35.209 4.878C36.326 3.895 36.884 3.404 37.397 3.006 44.82 -2.742 55.18 -2.742 62.603 3.006 63.116 3.404 63.674 3.895 64.791 4.878 65.164 5.207 65.351 5.371 65.539 5.529 68.167 7.734 71.303 9.248 74.663 9.932 74.902 9.981 75.147 10.025 75.637 10.113 77.1 10.375 77.831 10.506 78.461 10.66 87.573 12.893 94.032 21.011 94.176 30.412 94.186 31.062 94.151 31.805 94.08 33.293 94.057 33.791 94.045 34.04 94.039 34.285 93.958 37.72 94.732 41.121 96.293 44.18 96.404 44.399 96.522 44.618 96.759 45.056 97.467 46.366 97.821 47.021 98.093 47.611 102.032 56.143 99.727 66.266 92.484 72.24 91.983 72.653 91.381 73.089 90.177 73.961 89.774 74.254 89.572 74.4 89.377 74.548 86.647 76.626 84.477 79.353 83.063 82.483 82.962 82.707 82.865 82.936 82.671 83.395 82.091 84.766 81.8 85.451 81.51 86.033 77.31 94.44 67.977 98.945 58.801 96.994 58.166 96.859 57.451 96.659 56.019 96.259 55.54 96.125 55.3 96.058 55.063 95.998 51.74 95.154 48.26 95.154 44.937 95.998 44.699 96.058 44.46 96.125 43.981 96.259 42.549 96.659 41.834 96.859 41.199 96.994 32.023 98.945 22.69 94.44 18.49 86.033 18.2 85.451 17.909 84.766 17.329 83.395 17.135 82.936 17.038 82.707 16.937 82.483 15.523 79.353 13.353 76.626 10.623 74.548 10.428 74.4 10.226 74.254 9.823 73.961 8.619 73.089 8.017 72.653 7.516 72.24 .273 66.266 -2.032 56.143 1.907 47.611 2.179 47.021 2.533 46.366 3.241 45.056 3.478 44.618 3.596 44.399 3.707 44.18 5.268 41.121 6.042 37.72 5.961 34.285 5.955 34.04 5.943 33.791 5.92 33.293 5.849 31.805 5.814 31.062 5.824 30.412 5.968 21.011 12.427 12.893 21.539 10.66 22.169 10.506 22.9 10.375 24.363 10.113 24.853 10.025 25.098 9.981 25.337 9.932 28.697 9.248 31.833 7.734 34.461 5.529 34.649 5.371 34.836 5.207 35.209 4.878Z");
++        addLauncherShape("verysunny", R.string.p8_shape_sunny,
++                "M42.3337 4.6379C45.5777 -0.914451 53.4223 -0.914461 56.6663 4.6379L60.3144 10.882C62.2063 14.12 65.9414 15.7068 69.5115 14.7892L76.396 13.0198C82.5178 11.4463 88.0648 17.1355 86.5307 23.4143L84.8055 30.4753C83.9108 34.137 85.4579 37.9679 88.615 39.9082L94.703 43.6499C100.117 46.977 100.117 55.0228 94.703 58.35L88.615 62.0917C85.4579 64.032 83.9108 67.8629 84.8055 71.5246L86.5307 78.5856C88.0648 84.8644 82.5178 90.5536 76.396 88.9801L69.5115 87.2107C65.9414 86.2931 62.2063 87.8798 60.3144 91.1179L56.6663 97.362C53.4223 102.914 45.5777 102.914 42.3337 97.362L38.6856 91.1179C36.7937 87.8798 33.0586 86.2931 29.4884 87.2107L22.604 88.9801C16.4822 90.5536 10.9352 84.8644 12.4693 78.5856L14.1945 71.5246C15.0892 67.8629 13.5421 64.032 10.3849 62.0917L4.29698 58.35C-1.11657 55.0229 -1.11658 46.9771 4.29697 43.6499L10.3849 39.9082C13.5421 37.9679 15.0892 34.137 14.1945 30.4753L12.4693 23.4143C10.9352 17.1355 16.4822 11.4463 22.604 13.0197L29.4884 14.7892C33.0586 15.7068 36.7937 14.12 38.6856 10.882L42.3337 4.6379Z");
++        addLauncherShape("meow", R.string.p8_shape_meow,
++                "M 4.432 31.65 C 4.656 31.126 4.736 30.551 4.663 29.985 C 4.026 26.269 1.314 11.591 0.116 4.701 C -0.235 2.992 0.443 0.912 1.895 0.145 C 2.336 -0.072 2.839 -0.014 3.293 0.112 C 4.378 0.473 5.381 1.08 6.357 1.718 C 10.502 4.416 14.621 7.167 18.732 9.933 C 19.823 10.666 21.252 10.658 22.334 9.911 C 30.185 4.6 39.651 1.503 49.833 1.503 C 60.18 1.503 69.786 4.701 77.716 10.161 C 78.797 10.922 80.235 10.937 81.331 10.199 C 86.109 6.997 90.875 3.776 95.646 0.564 C 96.99 -0.438 99.098 0.259 99.76 1.907 C 100.193 3.164 99.88 4.529 99.634 5.789 C 98.325 13.019 95.754 27.409 95.207 30.68 C 95.169 31.181 95.249 31.684 95.441 32.148 C 97.788 37.889 99.082 44.17 99.082 50.752 C 99.082 77.932 77.014 100 49.833 100 C 22.653 100 0.585 77.932 0.585 50.752 C 0.585 43.98 1.955 37.526 4.432 31.65 Z");
++    }
++
++    private void addLauncherShape(String key, int titleRes, String pathData) {
++        try {
++            Path path = PathParser.createPathFromPathData(pathData);
++            if (path == null) return;
++            String label = mContext.getString(titleRes);
++            mOptions.add(new IconShapeOption(
++                    IconShapeOption.LAUNCHER_SHAPE_PREFIX + key,
++                    label,
++                    path,
++                    createShapeDrawable(path),
++                    getShapedAppIcons(path)));
++        } catch (Throwable t) {
++            Log.w(TAG, "Skipping launcher shape " + key, t);
++        }
++    }
++
+     private ShapeDrawable createShapeDrawable(Path path) {
+         PathShape shape = new PathShape(path, PATH_SIZE, PATH_SIZE);
+         ShapeDrawable shapeDrawable = new ShapeDrawable(shape);
+diff --git a/src/com/android/customization/module/DefaultCustomizationSections.java b/src/com/android/customization/module/DefaultCustomizationSections.java
+index 9195e4a6..30c7c244 100644
+--- a/src/com/android/customization/module/DefaultCustomizationSections.java
++++ b/src/com/android/customization/module/DefaultCustomizationSections.java
+@@ -37,6 +37,7 @@ import com.android.customization.picker.quickaffordance.ui.viewmodel.KeyguardQui
+ import com.android.customization.picker.settings.ui.section.ColorContrastSectionController;
+ import com.android.customization.picker.settings.ui.section.MoreSettingsSectionController;
+ import com.android.customization.picker.settings.ui.viewmodel.ColorContrastSectionViewModel;
++import com.android.themepicker.R;
+ import com.android.wallpaper.config.BaseFlags;
+ import com.android.wallpaper.model.CustomizationSectionController;
+ import com.android.wallpaper.model.CustomizationSectionController.CustomizationSectionNavigationController;
+@@ -249,6 +250,37 @@ public final class DefaultCustomizationSections implements CustomizationSections
+                 sectionControllers.add(new IconShapeSectionController(
+                         IconShapeManager.getInstance(activity, new OverlayManagerCompat(activity)),
+                         sectionNavigationController));
++
++                // Integrated Lenovo P8 desktop & home screen settings sections.
++                final String launcherAction = "org.p8.launcher.action.SETTINGS";
++                final String settingsPkg = "com.android.settings";
++                sectionControllers.add(new MoreSettingsSectionController(
++                        R.string.p8_tp_home_layout_title, R.string.p8_tp_home_layout_desc,
++                        launcherAction, settingsPkg, "home"));
++                sectionControllers.add(new MoreSettingsSectionController(
++                        R.string.p8_tp_icons_title, R.string.p8_tp_icons_desc,
++                        launcherAction, settingsPkg, "icons"));
++                sectionControllers.add(new MoreSettingsSectionController(
++                        R.string.p8_tp_dock_title, R.string.p8_tp_dock_desc,
++                        launcherAction, settingsPkg, "dock"));
++                sectionControllers.add(new MoreSettingsSectionController(
++                        R.string.p8_tp_drawer_title, R.string.p8_tp_drawer_desc,
++                        launcherAction, settingsPkg, "drawer"));
++                sectionControllers.add(new MoreSettingsSectionController(
++                        R.string.p8_tp_folders_title, R.string.p8_tp_folders_desc,
++                        launcherAction, settingsPkg, "folders"));
++                sectionControllers.add(new MoreSettingsSectionController(
++                        R.string.p8_tp_smartspace_title, R.string.p8_tp_smartspace_desc,
++                        launcherAction, settingsPkg, "smartspace"));
++                sectionControllers.add(new MoreSettingsSectionController(
++                        R.string.p8_tp_gestures_title, R.string.p8_tp_gestures_desc,
++                        launcherAction, settingsPkg, "gestures"));
++                sectionControllers.add(new MoreSettingsSectionController(
++                        R.string.p8_tp_recents_title, R.string.p8_tp_recents_desc,
++                        launcherAction, settingsPkg, "recents"));
++                sectionControllers.add(new MoreSettingsSectionController(
++                        R.string.p8_tp_more_desktop_title, R.string.p8_tp_more_desktop_desc,
++                        launcherAction, settingsPkg, null));
+                 break;
+         }
+ 
+diff --git a/src/com/android/customization/picker/iconshape/IconShapeFragment.java b/src/com/android/customization/picker/iconshape/IconShapeFragment.java
+index 057c68cc..b62b047a 100644
+--- a/src/com/android/customization/picker/iconshape/IconShapeFragment.java
++++ b/src/com/android/customization/picker/iconshape/IconShapeFragment.java
+@@ -70,6 +70,13 @@ public class IconShapeFragment extends AppbarFragment {
+     private final Callback mApplyIconShapeCallback = new Callback() {
+         @Override
+         public void onSuccess() {
++            if (mBottomActionBar != null) {
++                mBottomActionBar.enableActions();
++                mBottomActionBar.hide();
++            }
++            if (mOptionsController != null) {
++                mOptionsController.initOptions(mIconShapeManager);
++            }
+         }
+ 
+         @Override
+diff --git a/src/com/android/customization/picker/settings/ui/section/MoreSettingsSectionController.kt b/src/com/android/customization/picker/settings/ui/section/MoreSettingsSectionController.kt
+index 7302b0f5..dfb33b55 100644
+--- a/src/com/android/customization/picker/settings/ui/section/MoreSettingsSectionController.kt
++++ b/src/com/android/customization/picker/settings/ui/section/MoreSettingsSectionController.kt
+@@ -22,11 +22,19 @@ import android.content.Context
+ import android.content.Intent
+ import android.provider.Settings
+ import android.view.LayoutInflater
++import android.widget.TextView
++import androidx.annotation.StringRes
+ import com.android.customization.picker.settings.ui.view.MoreSettingsSectionView
+ import com.android.themepicker.R
+ import com.android.wallpaper.model.CustomizationSectionController
+ 
+-class MoreSettingsSectionController : CustomizationSectionController<MoreSettingsSectionView> {
++class MoreSettingsSectionController @JvmOverloads constructor(
++    @StringRes private val titleRes: Int = R.string.more_settings_section_title,
++    @StringRes private val descRes: Int = R.string.more_settings_section_description,
++    private val intentAction: String = Settings.ACTION_LOCKSCREEN_SETTINGS,
++    private val targetPackage: String? = null,
++    private val targetSubpage: String? = null,
++) : CustomizationSectionController<MoreSettingsSectionView> {
+ 
+     override fun isAvailable(context: Context): Boolean {
+         return true
+@@ -34,12 +42,24 @@ class MoreSettingsSectionController : CustomizationSectionController<MoreSetting
+ 
+     @SuppressLint("InflateParams") // We're okay not providing a parent view.
+     override fun createView(context: Context): MoreSettingsSectionView {
+-        return LayoutInflater.from(context)
+-            .inflate(R.layout.more_settings_section_view, null)
++        return (LayoutInflater.from(context)
++            .inflate(R.layout.more_settings_section_view, null) as MoreSettingsSectionView)
+             .apply {
++                if (childCount >= 2) {
++                    (getChildAt(0) as? TextView)?.setText(titleRes)
++                    (getChildAt(1) as? TextView)?.setText(descRes)
++                }
+                 setOnClickListener {
+-                    context.startActivity(Intent(Settings.ACTION_LOCKSCREEN_SETTINGS))
++                    val intent = Intent(intentAction).apply {
++                        if (targetPackage != null) {
++                            setPackage(targetPackage)
++                        }
++                        if (targetSubpage != null) {
++                            putExtra("p8_target_subpage", targetSubpage)
++                        }
++                    }
++                    context.startActivity(intent)
+                 }
+-            } as MoreSettingsSectionView
++            }
+     }
+ }
+-- 
+2.53.0
+

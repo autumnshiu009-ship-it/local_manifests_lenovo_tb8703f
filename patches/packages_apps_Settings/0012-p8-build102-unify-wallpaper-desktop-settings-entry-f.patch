@@ -1,0 +1,444 @@
+From e32ea1c20abecdab3e3ffeecf4f147b6eeabdea1 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 26 Dec 2026 15:18:53 +0800
+Subject: [PATCH] p8(build102): unify wallpaper & desktop settings entry, fix
+ wallpaper blur permission & clean strings
+
+- Remove duplicate auto-hide handle bars entry from Display settings (kept in Desktop settings).
+- Merge top-level Settings entry into unified native 'Wallpaper & style' (top_level_wallpaper)
+  with desktop layout/gestures summary and search keywords.
+- Support direct subpage routing via p8_target_subpage extra in P8LauncherSettingsActivity
+  so ThemePicker Home screen sections jump straight to each Material 3 desktop subpage.
+- Remove custom icon shape dialog & duplicate shape selector (moved into native ThemePicker).
+- Auto-grant OP_MANAGE_EXTERNAL_STORAGE when enabling wallpaper blur so Launcher can read
+  the live wallpaper drawable cleanly; clean up desktop gestures & Recents strings.
+
+Change-Id: I1c8418f1fd0d37ca87ef66057fe4db4af9340163
+---
+ res/values-zh-rCN/p8_display_strings.xml      | 37 ++++++---
+ res/values/p8_display_strings.xml             | 35 ++++++--
+ res/xml/display_settings.xml                  |  8 --
+ res/xml/top_level_settings.xml                | 14 +---
+ res/xml/top_level_settings_v2.xml             | 14 +---
+ src/com/android/settings/Settings.java        | 35 +++++++-
+ ...utoHideHandleBarsPreferenceController.java | 82 ++++++++++++-------
+ 7 files changed, 143 insertions(+), 82 deletions(-)
+
+diff --git a/res/values-zh-rCN/p8_display_strings.xml b/res/values-zh-rCN/p8_display_strings.xml
+index 27be1c4f2ee..7db73cfed09 100644
+--- a/res/values-zh-rCN/p8_display_strings.xml
++++ b/res/values-zh-rCN/p8_display_strings.xml
+@@ -28,23 +28,38 @@
+     <string name="p8_display_stop_failed">停止应用失败</string>
+     <string name="p8_display_update_failed">保存设置失败</string>
+ 
+-    <!-- 联想 P8 原生「桌面与主屏幕」系统设置（完全替换原桌面独立设置） -->
++    <!-- 联想 P8 原生桌面与主屏幕设置（已整合至原生「壁纸与个性化」） -->
+     <string name="p8_launcher_settings_title">桌面与主屏幕</string>
+-    <string name="p8_launcher_settings_summary">布局、图标、Dock 栏、应用抽屉、手势与最近任务</string>
+-    <string name="keywords_p8_launcher_settings">桌面, 主屏幕, 启动器, 网格, 图标包, 主题图标, 图标形状, Dock, 任务栏, 应用抽屉, 隐藏应用, 文件夹, 资讯一览, 手势, 双击息屏, 最近任务, 壁纸缩放, 动画速度</string>
+-    <string name="p8_launcher_intro">主屏幕布局、图标风格、Dock 栏、应用抽屉、桌面手势与最近任务已全部原生移植至系统设置，所有修改实时生效。</string>
++    <string name="p8_launcher_settings_summary">壁纸、主题色彩、图标形状、主屏幕布局与手势</string>
++    <string name="keywords_p8_launcher_settings">壁纸, 个性化, 主题色彩, 锁屏, 莫奈取色, 字体, 桌面, 主屏幕, 启动器, 网格, 图标包, 主题图标, 图标形状, Dock, 任务栏, 应用抽屉, 隐藏应用, 文件夹, 资讯一览, 手势, 双击息屏, 最近任务, 壁纸缩放, 壁纸模糊, 动画速度</string>
++    <string name="p8_launcher_intro">配置主屏幕布局、图标外观、Dock 栏、应用抽屉、桌面手势与最近任务，所有修改实时生效。</string>
+ 
+     <!-- 分组标题 -->
+-    <string name="p8_launcher_cat_appearance">主屏幕与外观</string>
++    <string name="p8_launcher_cat_personalization">壁纸与个性化</string>
++    <string name="p8_launcher_cat_appearance">主屏幕与布局</string>
+     <string name="p8_launcher_cat_gestures">手势、导航与多任务</string>
+     <string name="p8_launcher_cat_performance">桌面渲染与流畅度</string>
+     <string name="p8_launcher_cat_more">备份与默认桌面</string>
+ 
++    <!-- 壁纸与个性化入口 -->
++    <string name="p8_launcher_wallpaper_style_title">壁纸、锁屏与主题色彩</string>
++    <string name="p8_launcher_wallpaper_style_summary">更换壁纸、锁屏样式、莫奈动态取色、对比度与系统字体</string>
++    <string name="p8_lc_icon_shape_summary">统一调整系统与桌面应用图标形状（当前：%1$s）</string>
++    <string name="p8_lc_icon_shape_dialog_title">选择图标形状</string>
++    <string name="p8_lc_icon_shape_default">圆形（默认）</string>
++    <string name="p8_lc_icon_shape_squircle">方圆形</string>
++    <string name="p8_lc_icon_shape_roundedrect">圆角矩形</string>
++    <string name="p8_lc_icon_shape_square">方形</string>
++    <string name="p8_lc_icon_shape_teardrop">水滴形</string>
++    <string name="p8_lc_icon_shape_pebble">鹅卵石</string>
++    <string name="p8_lc_icon_shape_taperedrect">切角矩形</string>
++    <string name="p8_lc_icon_shape_vessel">容器形</string>
++
+     <!-- 子页面入口标题与摘要 -->
+     <string name="p8_launcher_home_screen_title">主屏幕布局</string>
+     <string name="p8_launcher_home_screen_summary">桌面网格行列、旋转、锁定布局、图标标签、小部件与壁纸</string>
+     <string name="p8_launcher_icons_title">图标与主题外观</string>
+-    <string name="p8_launcher_icons_summary">图标包、莫奈主题图标、图标形状、深浅主题与通知计数</string>
++    <string name="p8_launcher_icons_summary">图标包、莫奈主题图标、深浅主题与通知计数</string>
+     <string name="p8_launcher_dock_title">Dock 栏与任务栏</string>
+     <string name="p8_launcher_dock_summary">底栏图标数量、搜索栏、背景透明度与平板底部任务栏</string>
+     <string name="p8_launcher_app_drawer_title">应用抽屉</string>
+@@ -57,7 +72,7 @@
+     <string name="p8_launcher_smartspace_title">资讯一览</string>
+     <string name="p8_launcher_smartspace_summary">主屏顶部日期、时间、电池状态与正在播放组件</string>
+     <string name="p8_launcher_gestures_title">桌面手势</string>
+-    <string name="p8_launcher_gestures_summary">双击息屏、单指与双指上下滑手势（免无障碍权限）</string>
++    <string name="p8_launcher_gestures_summary">双击息屏、单指与双指上下滑手势</string>
+     <string name="p8_launcher_recents_title">最近任务界面</string>
+     <string name="p8_launcher_recents_summary">多任务背景透明度、全部清除按钮与快捷操作</string>
+     <string name="p8_launcher_system_nav_title">系统导航方式</string>
+@@ -151,7 +166,7 @@
+     <string name="p8_lc_ss_now_playing">显示正在播放媒体</string>
+ 
+     <!-- 桌面手势 -->
+-    <string name="p8_lc_gest_intro">配置主屏幕触控手势。双击息屏通过系统原生接口触发，无需开启无障碍服务或设备管理器。</string>
++    <string name="p8_lc_gest_intro">配置主屏幕空白处触控与按键手势，修改后立即生效。</string>
+     <string name="p8_lc_gest_double_tap">双击主屏幕空白处</string>
+     <string name="p8_lc_gest_swipe_up">单指上滑</string>
+     <string name="p8_lc_gest_swipe_down">单指下滑</string>
+@@ -161,8 +176,10 @@
+ 
+     <!-- 最近任务 -->
+     <string name="p8_lc_recents_translucent">半透明最近任务背景</string>
++    <string name="p8_lc_recents_translucent_summary">开启后背景呈半透明并透出壁纸；关闭后使用纯色背景</string>
+     <string name="p8_lc_recents_alpha">最近任务背景不透明度</string>
+-    <string name="p8_lc_recents_clear_all">底部显示「全部清除」按钮</string>
++    <string name="p8_lc_recents_clear_all">在底部操作栏显示「全部清除」</string>
++    <string name="p8_lc_recents_clear_all_summary">开启后固定在底部快捷栏；关闭后显示在任务列表最右侧</string>
+     <string name="p8_lc_recents_screenshot">显示快捷截图按钮</string>
+     <string name="p8_lc_recents_share">显示快捷分享按钮</string>
+     <string name="p8_lc_recents_lock">显示应用锁定按钮</string>
+@@ -172,7 +189,7 @@
+     <string name="p8_launcher_wallpaper_zoom_summary_off">已关闭（推荐）：跳过逐帧壁纸缩放与同步 IPC，更流畅省电</string>
+     <string name="p8_launcher_wallpaper_zoom_summary_on">已开启：打开抽屉与多任务时启用 1.1× 壁纸平滑缩放</string>
+     <string name="p8_lc_wallpaper_blur">桌面壁纸模糊效果</string>
+-    <string name="p8_lc_wallpaper_blur_summary">建议保持关闭，避免 Adreno 506 产生额外模糊渲染开销</string>
++    <string name="p8_lc_wallpaper_blur_summary">开启后对主屏幕壁纸应用柔和模糊效果（默认关闭以保持原生清晰壁纸）</string>
+     <string name="p8_launcher_anim_scale_title">过渡动画速度</string>
+     <string name="p8_launcher_anim_scale_off">关闭动画（最快）</string>
+     <string name="p8_launcher_anim_scale_fast">0.5×（流畅，推荐）</string>
+diff --git a/res/values/p8_display_strings.xml b/res/values/p8_display_strings.xml
+index 22364a5a5f7..b78da61f3d2 100644
+--- a/res/values/p8_display_strings.xml
++++ b/res/values/p8_display_strings.xml
+@@ -28,23 +28,38 @@
+     <string name="p8_display_stop_failed">Failed to stop app</string>
+     <string name="p8_display_update_failed">Failed to save setting</string>
+ 
+-    <!-- Lenovo P8 native Home screen & desktop settings (replaces legacy launcher settings UI) -->
++    <!-- Lenovo P8 native Home screen & desktop settings (integrated into Wallpaper & style) -->
+     <string name="p8_launcher_settings_title">Home screen &amp; desktop</string>
+-    <string name="p8_launcher_settings_summary">Layout, icons, dock, drawer, gestures &amp; recents</string>
+-    <string name="keywords_p8_launcher_settings">home screen, desktop, launcher, grid, icons, icon pack, themed icons, dock, taskbar, app drawer, hidden apps, folders, smartspace, gestures, double tap sleep, recents, wallpaper zoom, animation speed</string>
+-    <string name="p8_launcher_intro">All home screen, icon, dock, app drawer, gesture, recents, and P8 desktop smoothness settings are integrated natively into System Settings.</string>
++    <string name="p8_launcher_settings_summary">Wallpaper, theme colors, icon shape, home layout &amp; gestures</string>
++    <string name="keywords_p8_launcher_settings">wallpaper, style, personalization, colors, lockscreen, home screen, desktop, launcher, grid, icons, icon pack, themed icons, icon shape, dock, taskbar, app drawer, hidden apps, folders, smartspace, gestures, double tap sleep, recents, wallpaper zoom, wallpaper blur, animation speed</string>
++    <string name="p8_launcher_intro">Configure home screen layout, icons, dock, app drawer, gestures, recents, and desktop smoothness.</string>
+ 
+     <!-- Categories -->
+-    <string name="p8_launcher_cat_appearance">Home screen &amp; appearance</string>
++    <string name="p8_launcher_cat_personalization">Wallpaper &amp; personalization</string>
++    <string name="p8_launcher_cat_appearance">Home screen &amp; layout</string>
+     <string name="p8_launcher_cat_gestures">Gestures, navigation &amp; recents</string>
+     <string name="p8_launcher_cat_performance">Desktop rendering &amp; smoothness</string>
+     <string name="p8_launcher_cat_more">Backup &amp; default home</string>
+ 
++    <!-- Wallpaper & personalization -->
++    <string name="p8_launcher_wallpaper_style_title">Wallpaper, lock screen &amp; colors</string>
++    <string name="p8_launcher_wallpaper_style_summary">Wallpapers, lock screen style, dynamic colors, contrast &amp; fonts</string>
++    <string name="p8_lc_icon_shape_summary">Unified system &amp; desktop icon shape (Current: %1$s)</string>
++    <string name="p8_lc_icon_shape_dialog_title">Choose icon shape</string>
++    <string name="p8_lc_icon_shape_default">Circle (Default)</string>
++    <string name="p8_lc_icon_shape_squircle">Squircle</string>
++    <string name="p8_lc_icon_shape_roundedrect">Rounded rectangle</string>
++    <string name="p8_lc_icon_shape_square">Square</string>
++    <string name="p8_lc_icon_shape_teardrop">Teardrop</string>
++    <string name="p8_lc_icon_shape_pebble">Pebble</string>
++    <string name="p8_lc_icon_shape_taperedrect">Tapered rectangle</string>
++    <string name="p8_lc_icon_shape_vessel">Vessel</string>
++
+     <!-- Subpage titles & summaries -->
+     <string name="p8_launcher_home_screen_title">Home screen layout</string>
+     <string name="p8_launcher_home_screen_summary">Grid size, rotation, lock layout, icon labels, widgets &amp; wallpaper</string>
+     <string name="p8_launcher_icons_title">Icons &amp; theme</string>
+-    <string name="p8_launcher_icons_summary">Icon pack, themed icons, icon shape, theme &amp; notification dots</string>
++    <string name="p8_launcher_icons_summary">Icon pack, themed icons, desktop theme &amp; notification dots</string>
+     <string name="p8_launcher_dock_title">Dock &amp; taskbar</string>
+     <string name="p8_launcher_dock_summary">Dock icons, search bar, background &amp; tablet taskbar</string>
+     <string name="p8_launcher_app_drawer_title">App drawer</string>
+@@ -151,7 +166,7 @@
+     <string name="p8_lc_ss_now_playing">Show now playing media</string>
+ 
+     <!-- Gestures options -->
+-    <string name="p8_lc_gest_intro">Configure desktop touch actions. Double-tap to sleep uses native SystemUI sleep injection (no Accessibility Service or Device Admin needed).</string>
++    <string name="p8_lc_gest_intro">Configure desktop touch and button gestures. Changes apply immediately.</string>
+     <string name="p8_lc_gest_double_tap">Double-tap home screen</string>
+     <string name="p8_lc_gest_swipe_up">Swipe up</string>
+     <string name="p8_lc_gest_swipe_down">Swipe down</string>
+@@ -161,8 +176,10 @@
+ 
+     <!-- Recents options -->
+     <string name="p8_lc_recents_translucent">Translucent recents background</string>
++    <string name="p8_lc_recents_translucent_summary">Show translucent wallpaper behind recents; turn off for solid background</string>
+     <string name="p8_lc_recents_alpha">Recents background opacity</string>
+-    <string name="p8_lc_recents_clear_all">Show Clear All action button</string>
++    <string name="p8_lc_recents_clear_all">Show \"Clear all\" in bottom bar</string>
++    <string name="p8_lc_recents_clear_all_summary">Pins Clear all to the bottom action bar; turn off to place it at the far right</string>
+     <string name="p8_lc_recents_screenshot">Show Screenshot button</string>
+     <string name="p8_lc_recents_share">Show Share button</string>
+     <string name="p8_lc_recents_lock">Show Lock App button</string>
+@@ -172,7 +189,7 @@
+     <string name="p8_launcher_wallpaper_zoom_summary_off">Off (recommended): skips per-frame wallpaper scaling &amp; Binder IPC for maximum 90 Hz smoothness</string>
+     <string name="p8_launcher_wallpaper_zoom_summary_on">On: zooms wallpaper smoothly when opening app drawer or recents</string>
+     <string name="p8_lc_wallpaper_blur">Wallpaper blur effect</string>
+-    <string name="p8_lc_wallpaper_blur_summary">Off (recommended): avoids extra GPU blur passes on Adreno 506</string>
++    <string name="p8_lc_wallpaper_blur_summary">Apply soft blur to the home screen wallpaper (off by default)</string>
+     <string name="p8_launcher_anim_scale_title">Transition animation speed</string>
+     <string name="p8_launcher_anim_scale_off">Off (fastest)</string>
+     <string name="p8_launcher_anim_scale_fast">0.5x (smooth, recommended)</string>
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index 5ecffc3cfd0..1fb789f1206 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -206,14 +206,6 @@
+                 android:targetClass="com.android.settings.p8.P8DisplayControlActivity" />
+         </Preference>
+ 
+-        <!-- Lenovo P8: auto-hide top windowing handle and bottom navigation bar -->
+-        <SwitchPreferenceCompat
+-            android:key="p8_auto_hide_handle_bars"
+-            android:title="@string/p8_auto_hide_handle_bars_title"
+-            android:summary="@string/p8_auto_hide_handle_bars_summary"
+-            settings:keywords="@string/keywords_p8_auto_hide_handle_bars"
+-            settings:controller="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController"/>
+-
+         <SwitchPreferenceCompat
+             android:key="show_operator_name"
+             android:title="@string/show_operator_name_title"
+diff --git a/res/xml/top_level_settings.xml b/res/xml/top_level_settings.xml
+index 9bc657953c2..43bc69c9ea1 100644
+--- a/res/xml/top_level_settings.xml
++++ b/res/xml/top_level_settings.xml
+@@ -123,20 +123,10 @@
+         android:key="top_level_wallpaper"
+         android:order="-70"
+         android:title="@string/wallpaper_settings_title"
+-        android:summary="@string/wallpaper_dashboard_summary"
+-        settings:highlightableMenuKey="@string/menu_key_wallpaper"
+-        settings:controller="com.android.settings.display.TopLevelWallpaperPreferenceController"/>
+-
+-    <com.android.settings.widget.HomepagePreference
+-        android:fragment="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController$LauncherSettingsFragment"
+-        android:icon="@drawable/ic_apps_alt"
+-        android:key="top_level_p8_launcher"
+-        android:order="-65"
+-        android:title="@string/p8_launcher_settings_title"
+         android:summary="@string/p8_launcher_settings_summary"
+         settings:keywords="@string/keywords_p8_launcher_settings"
+-        settings:highlightableMenuKey="@string/menu_key_p8_launcher"
+-        settings:controller="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController$TopLevelLauncherController"/>
++        settings:highlightableMenuKey="@string/menu_key_wallpaper"
++        settings:controller="com.android.settings.display.TopLevelWallpaperPreferenceController"/>
+ 
+     <com.android.settings.widget.HomepagePreference
+         android:fragment="com.android.settings.accessibility.AccessibilitySettings"
+diff --git a/res/xml/top_level_settings_v2.xml b/res/xml/top_level_settings_v2.xml
+index fdd5fd47227..53ae57113d3 100644
+--- a/res/xml/top_level_settings_v2.xml
++++ b/res/xml/top_level_settings_v2.xml
+@@ -112,20 +112,10 @@
+             android:key="top_level_wallpaper"
+             android:order="-10"
+             android:title="@string/wallpaper_settings_title"
+-            android:summary="@string/wallpaper_dashboard_summary"
+-            settings:highlightableMenuKey="@string/menu_key_wallpaper"
+-            settings:controller="com.android.settings.display.TopLevelWallpaperPreferenceController"/>
+-
+-        <com.android.settings.widget.HomepagePreference
+-            android:fragment="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController$LauncherSettingsFragment"
+-            android:icon="@drawable/ic_apps_filled"
+-            android:key="top_level_p8_launcher"
+-            android:order="-5"
+-            android:title="@string/p8_launcher_settings_title"
+             android:summary="@string/p8_launcher_settings_summary"
+             settings:keywords="@string/keywords_p8_launcher_settings"
+-            settings:highlightableMenuKey="@string/menu_key_p8_launcher"
+-            settings:controller="com.android.settings.p8.P8AutoHideHandleBarsPreferenceController$TopLevelLauncherController"/>
++            settings:highlightableMenuKey="@string/menu_key_wallpaper"
++            settings:controller="com.android.settings.display.TopLevelWallpaperPreferenceController"/>
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+diff --git a/src/com/android/settings/Settings.java b/src/com/android/settings/Settings.java
+index 8a0489f3534..4ef6ce7bd28 100644
+--- a/src/com/android/settings/Settings.java
++++ b/src/com/android/settings/Settings.java
+@@ -536,5 +536,38 @@ public class Settings extends SettingsActivity {
+     public static class HearingDevicesPairingActivity extends SettingsActivity { /* empty */ }
+     public static class ContactsStorageSettingsActivity extends SettingsActivity { /* empty */ }
+     /** Exported host for Lenovo P8 native Home screen &amp; desktop settings. */
+-    public static class P8LauncherSettingsActivity extends SettingsActivity { /* empty */ }
++    public static class P8LauncherSettingsActivity extends SettingsActivity {
++        @Override
++        public String getInitialFragmentName(Intent intent) {
++            if (intent != null) {
++                final String sub = intent.getStringExtra("p8_target_subpage");
++                if ("home".equals(sub)) {
++                    return com.android.settings.p8.P8AutoHideHandleBarsPreferenceController
++                            .HomeLayoutFragment.class.getName();
++                } else if ("icons".equals(sub)) {
++                    return com.android.settings.p8.P8AutoHideHandleBarsPreferenceController
++                            .IconsAppearanceFragment.class.getName();
++                } else if ("dock".equals(sub)) {
++                    return com.android.settings.p8.P8AutoHideHandleBarsPreferenceController
++                            .DockSettingsFragment.class.getName();
++                } else if ("drawer".equals(sub)) {
++                    return com.android.settings.p8.P8AutoHideHandleBarsPreferenceController
++                            .DrawerSettingsFragment.class.getName();
++                } else if ("folders".equals(sub)) {
++                    return com.android.settings.p8.P8AutoHideHandleBarsPreferenceController
++                            .FolderSettingsFragment.class.getName();
++                } else if ("smartspace".equals(sub)) {
++                    return com.android.settings.p8.P8AutoHideHandleBarsPreferenceController
++                            .SmartspaceSettingsFragment.class.getName();
++                } else if ("gestures".equals(sub)) {
++                    return com.android.settings.p8.P8AutoHideHandleBarsPreferenceController
++                            .GesturesSettingsFragment.class.getName();
++                } else if ("recents".equals(sub)) {
++                    return com.android.settings.p8.P8AutoHideHandleBarsPreferenceController
++                            .RecentsSettingsFragment.class.getName();
++                }
++            }
++            return super.getInitialFragmentName(intent);
++        }
++    }
+ }
+diff --git a/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+index c9d3ee0d03f..5715d07309b 100644
+--- a/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
++++ b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+@@ -1,6 +1,7 @@
+ package com.android.settings.p8;
+ 
+ import android.app.Activity;
++import android.app.AppOpsManager;
+ import android.app.settings.SettingsEnums;
+ import android.content.ContentResolver;
+ import android.content.Context;
+@@ -599,7 +600,7 @@ public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceCo
+             intro.setSelectable(false);
+             screen.addPreference(intro);
+ 
+-            // Category 1: Home screen & appearance (all native sub-pages)
++            // Category 1: Home screen & layout (all native sub-pages)
+             final PreferenceCategory catAppearance = new PreferenceCategory(context);
+             catAppearance.setKey("p8_launcher_cat_appearance");
+             catAppearance.setTitle(R.string.p8_launcher_cat_appearance);
+@@ -869,6 +870,9 @@ public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceCo
+             }
+             if (KEY_WALLPAPER_BLUR.equals(key) && newValue instanceof Boolean) {
+                 final boolean enabled = (Boolean) newValue;
++                if (enabled) {
++                    grantLauncherWallpaperAccess(context);
++                }
+                 final boolean ok = LauncherBridge.setSpBool(
+                         context, "pref_enableWallpaperBlur", enabled);
+                 if (!ok) {
+@@ -898,6 +902,23 @@ public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceCo
+             return false;
+         }
+ 
++        private static void grantLauncherWallpaperAccess(Context context) {
++            try {
++                final AppOpsManager aom = context.getSystemService(AppOpsManager.class);
++                if (aom == null) {
++                    return;
++                }
++                final int uid = context.getPackageManager()
++                        .getPackageUid("app.lawnchair.nightly", 0);
++                aom.setUidMode(
++                        AppOpsManager.OP_MANAGE_EXTERNAL_STORAGE,
++                        uid,
++                        AppOpsManager.MODE_ALLOWED);
++            } catch (Throwable t) {
++                Log.w(TAG, "Failed to grant launcher wallpaper read appop", t);
++            }
++        }
++
+         private void refreshNativeControls() {
+             final Context context = getContext();
+             if (context == null || !isAdded()) {
+@@ -1191,32 +1212,6 @@ public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceCo
+             });
+             screen.addPreference(themedPref);
+ 
+-            // Icon shape
+-            final ListPreference shapePref = new ListPreference(context);
+-            shapePref.setKey("ds_icon_shape");
+-            shapePref.setTitle(R.string.p8_lc_icon_shape);
+-            shapePref.setDialogTitle(R.string.p8_lc_icon_shape);
+-            shapePref.setEntries(R.array.p8_lc_icon_shape_entries);
+-            shapePref.setEntryValues(R.array.p8_lc_icon_shape_values);
+-            shapePref.setPersistent(false);
+-            String curShape = getStr(state, "ds:icon_shape", "system");
+-            if (curShape.isEmpty()) {
+-                curShape = "system";
+-            }
+-            syncListSummary(shapePref, curShape);
+-            shapePref.setOnPreferenceChangeListener((p, newVal) -> {
+-                final String val = String.valueOf(newVal);
+-                final boolean ok = LauncherBridge.setDsString(context, "icon_shape", val);
+-                if (ok) {
+-                    syncListSummary(shapePref, val);
+-                } else {
+-                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
+-                            .show();
+-                }
+-                return ok;
+-            });
+-            screen.addPreference(shapePref);
+-
+             // Desktop theme (system / light / dark)
+             final ListPreference themePref = new ListPreference(context);
+             themePref.setKey("sp_pref_launcherTheme");
+@@ -1632,12 +1627,39 @@ public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceCo
+ 
+         @Override
+         protected void buildPreferences(Context context, PreferenceScreen screen, Bundle state) {
+-            addSpSwitch(context, screen, "pref_recentsTranslucentBackground",
+-                    R.string.p8_lc_recents_translucent, 0, true);
++            final boolean translucentOn = getBool(state, "sp:pref_recentsTranslucentBackground",
++                    false);
++            final SwitchPreferenceCompat translucentPref = new SwitchPreferenceCompat(context);
++            translucentPref.setKey("sp_pref_recentsTranslucentBackground");
++            translucentPref.setTitle(R.string.p8_lc_recents_translucent);
++            translucentPref.setSummary(R.string.p8_lc_recents_translucent_summary);
++            translucentPref.setPersistent(false);
++            translucentPref.setChecked(translucentOn);
++            screen.addPreference(translucentPref);
++
+             addPercentFloatList(context, screen, false, "pref_recentTranslucentBackgroundAlpha",
+                     R.string.p8_lc_recents_alpha, 0, 100, 10, 0.5f);
++            final Preference alphaPref =
++                    screen.findPreference("sp_pref_recentTranslucentBackgroundAlpha");
++            if (alphaPref != null) {
++                alphaPref.setEnabled(translucentOn);
++            }
++            translucentPref.setOnPreferenceChangeListener((p, newVal) -> {
++                final boolean v = Boolean.TRUE.equals(newVal);
++                final boolean ok = LauncherBridge.setSpBool(
++                        context, "pref_recentsTranslucentBackground", v);
++                if (ok && alphaPref != null) {
++                    alphaPref.setEnabled(v);
++                } else if (!ok) {
++                    Toast.makeText(context, R.string.p8_display_update_failed, Toast.LENGTH_SHORT)
++                            .show();
++                }
++                return ok;
++            });
++
+             addSpSwitch(context, screen, "pref_clearAllAsAction",
+-                    R.string.p8_lc_recents_clear_all, 0, false);
++                    R.string.p8_lc_recents_clear_all, R.string.p8_lc_recents_clear_all_summary,
++                    false);
+             addSpSwitch(context, screen, "pref_recentsActionScreenshot",
+                     R.string.p8_lc_recents_screenshot, 0, true);
+             addSpSwitch(context, screen, "pref_recentsActionShare",
+-- 
+2.53.0
+

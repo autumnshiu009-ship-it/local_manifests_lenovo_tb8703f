@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply the LineageOS 22.2 upstream repo patches (15 repos) required for Lenovo P8 (TB-8703F / TB-8703N).
+# Apply the LineageOS 22.2 upstream repo patches (16 repos) required for Lenovo P8 (TB-8703F / TB-8703N).
 # Usage: ./apply-patches.sh [/path/to/lineage-22.2-src] [--check]
 set -euo pipefail
 
@@ -24,6 +24,7 @@ declare -a MAP=(
   "hardware_qcom-caf_thermal-legacy-um:hardware/qcom-caf/thermal-legacy-um"
   "hardware_qcom_wlan:hardware/qcom/wlan"
   "packages_apps_Settings:packages/apps/Settings"
+  "packages_apps_ThemePicker:packages/apps/ThemePicker"
   "packages_modules_Permission:packages/modules/Permission"
   "system_libhidl:system/libhidl"
   "vendor_lineage:vendor/lineage"
