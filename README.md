@@ -2,7 +2,8 @@
 
 联想 P8（`TB-8703F` APQ8053 Wi-Fi 版 / `TB-8703N` MSM8953 LTE 版，3 GB RAM / 16 GB eMMC，锁 Bootloader）的 **LineageOS 22.2（Android 15）** 完整可复现源码清单、上游补丁与构建/刷机/TWRP 补签脚本。
 
-基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build99）：
+基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build100）：
+- **全系统性能优化：8 核心包 AOT 守护、相机懒加载 HAL、WMShell 零刷屏、GPU 下限校正与 3 GB 内存减负（build100）**：`p8_perf.sh`（v7）开机守护 8 个核心热路径包全量 `speed` AOT（`Lawnchair`/`SystemUI`/`Settings`/`Via`/`PinyinIME`/`Aperture`/`DocumentsUI`/`P8Performance`）、提高 `CachedAppOptimizer` 全量压缩阈值（24 MB / 12 MB delta）并一次性停用冗余常驻包 `seedvault`/`devicediagnostics`；`frameworks/base`（`ShellProtoLogGroup`）关闭 10 个高频 WMShell 组默认 logcat 拼接；切换 AOSP `android.hardware.camera.provider@2.4-service-lazy` + `ro.camera.enableLazyHal=true` 并移除开机强制拉起，实现相机 HAL 与 `mm-qcamera-daemon` 真按需懒加载（空闲省 43–56 MB RAM）；`p8_apq_trim.sh`（v4）补全禁用 Wi-Fi 机漏网的 7 个蜂窝/紧急广播包（LTE 8703N 不受影响）；`powerhint.json` 校正亮屏 GPU 默认下限为 320 MHz（档位 6）并去除 80 ms 抖动的 `DISPLAY_UPDATE_IMMINENT`（保留 `INTERACTION`/`LAUNCH`/`EXPENSIVE_RENDERING` 650 MHz 升频）。TB-8703F 默认均衡模式实测通知栏下拉掉帧 **25.60% → 13.27%**（p95 `105 → 65 ms`），90 Hz 主屏与抽屉滚动均 **0.00% jank**，Via 冷启动 **1,242 → 718–751 ms**，开机空闲 `MemAvailable` **1,519 MB / SwapUsed 0 KB**，0 P8 AVC
 - **原生系统设置全量替换桌面设置、手势修复、90 Hz 桌面深度流畅化与全系统验收（build99）**：将主屏幕布局、图标与主题、Dock 栏与任务栏、应用抽屉、隐藏应用、文件夹、资讯一览、桌面手势、最近任务与 JSON 备份恢复全部原生移植至「设置 → 桌面与主屏幕」（9 个 Material 3 子页 + `content://app.lawnchair.nightly.grid_control` 实时桥接），长按桌面直跳原生设置，`<component-override>` 隐藏多余抽屉图标；修复双击息屏 Binder 码错位（`0x3c → 0x3d`）、上下滑 48 dp 位移触发、应用抽屉透底重影、无 Lawnicons 时莫奈主题图标自动复位、Taskbar 重复窗口崩溃与 `0 ↔ 1 ↔ 0` 双向热切换，以及 APQ8053 Wi-Fi 版 `com.android.se` 每分钟 ANR 循环；默认关闭大屏悬浮 Taskbar（可热开关）回归 3 层纯硬件 SDE `DEVICE` 直出，叠加壁纸自动预旋转、壁纸缩放 0-IPC 短路、`Paint` 兼容性检查缓存、剥离 12 个热点类高频 `Log.d`、主桌面常驻 `/foreground` 8 核 + UIFirst UX、AOT `speed` 守卫与 GPU 650 MHz / 450 ms 提频；TB-8703F 真机实测主屏滑动掉帧 **0.33%**（p95 9 ms）、抽屉纯滚动 **0.30%**、抽屉开合 **2.85%**、最近任务 **6.73%**，0 崩溃、0 ANR
 - **桌面 / 多任务掉帧修复（build98）**：SurfaceFlinger 从过紧的 WorkDuration 回退 AOSP PhaseOffsets（`debug.sf.use_phase_offsets_as_durations=0`），解决 Adreno 506 上 app+SF 预算超 90 Hz 单帧 VSYNC 导致的回绕与漏帧；TB-8703F 真机 A/B 实测 90 Hz 多任务 janky 由 58.5% 降至 26.8–29.0%，抽屉 janky 由 74.1% 降至 36.4–37.0%，60 Hz 同步大幅改善
 - **原厂级杜比与流畅度优化（build95/96）**：修复重复挂载 DAP 导致的破音并恢复原厂 `acdb_id=15` 扬声器路径与 20 段调音，取消 `-6 dB` 上限、关闭 `compressed_offload` 硬件直通使全部媒体经杜比处理；新增独立 Material 3 `P8Dolby`（实时 20 段频谱、频谱滑动均衡器、4 档 IEQ）；Lawnchair 改为 AOT `speed` 预编译、松手后续频 `350 ms`、调优 GPU/CPU 频点与后台进程上限；APQ Wi-Fi 版停用基带服务并优化息屏空闲降频
@@ -35,7 +36,7 @@
 | `vendor/lenovo/TB8703N` | [android_vendor_lenovo_TB8703N](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_TB8703N) |
 | `vendor/lenovo/msm8953-common` | [android_vendor_lenovo_msm8953-common](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_msm8953-common) |
 
-另有 48 个极简上游补丁（覆盖 15 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/lineage/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`packages/modules/Permission`、`system/libhidl`、`vendor/lineage`）。
+另有 49 个极简上游补丁（覆盖 15 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/lineage/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`packages/modules/Permission`、`system/libhidl`、`vendor/lineage`）。
 
 ---
 
@@ -51,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/autumnshiu009-ship-it/local_manifes
 repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 ```
 
-### 2. 应用 48 个上游补丁
+### 2. 应用 49 个上游补丁
 ```bash
 git clone https://github.com/autumnshiu009-ship-it/local_manifests_lenovo_tb8703f.git /tmp/p8-manifest
 /tmp/p8-manifest/apply-patches.sh "$PWD"
