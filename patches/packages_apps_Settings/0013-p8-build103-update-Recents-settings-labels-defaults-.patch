@@ -1,0 +1,93 @@
+From 0646e827c9332df59dca02d6d19cd2ff35478040 Mon Sep 17 00:00:00 2001
+From: autumn <autumn@local>
+Date: Sat, 26 Dec 2026 15:47:42 +0800
+Subject: [PATCH] p8(build103): update Recents settings labels & defaults for
+ tablet per-card menu actions
+
+- Clarify that Screenshot, Share, and Lock/Unlock switches control each task card's
+  top-left dropdown menu on tablet grid Recents, while Clear all stays centered at bottom.
+- Align fallback defaults in RecentsSettingsFragment with Lawnchair PreferenceManager.
+
+Change-Id: If7d7ed73746521f6879f7a8c1371406a9cde29d0
+---
+ res/values-zh-rCN/p8_display_strings.xml            | 13 ++++++++-----
+ res/values/p8_display_strings.xml                   | 13 ++++++++-----
+ .../P8AutoHideHandleBarsPreferenceController.java   | 11 +++++++----
+ 3 files changed, 23 insertions(+), 14 deletions(-)
+
+diff --git a/res/values-zh-rCN/p8_display_strings.xml b/res/values-zh-rCN/p8_display_strings.xml
+index 7db73cfed09..4969674ff1c 100644
+--- a/res/values-zh-rCN/p8_display_strings.xml
++++ b/res/values-zh-rCN/p8_display_strings.xml
+@@ -178,11 +178,14 @@
+     <string name="p8_lc_recents_translucent">半透明最近任务背景</string>
+     <string name="p8_lc_recents_translucent_summary">开启后背景呈半透明并透出壁纸；关闭后使用纯色背景</string>
+     <string name="p8_lc_recents_alpha">最近任务背景不透明度</string>
+-    <string name="p8_lc_recents_clear_all">在底部操作栏显示「全部清除」</string>
+-    <string name="p8_lc_recents_clear_all_summary">开启后固定在底部快捷栏；关闭后显示在任务列表最右侧</string>
+-    <string name="p8_lc_recents_screenshot">显示快捷截图按钮</string>
+-    <string name="p8_lc_recents_share">显示快捷分享按钮</string>
+-    <string name="p8_lc_recents_lock">显示应用锁定按钮</string>
++    <string name="p8_lc_recents_clear_all">底部居中显示「清除全部」</string>
++    <string name="p8_lc_recents_clear_all_summary">开启后在多任务底部居中显示全局「清除全部」按钮；关闭后移至任务列表最右侧</string>
++    <string name="p8_lc_recents_screenshot">卡片菜单显示「屏幕截图」</string>
++    <string name="p8_lc_recents_screenshot_summary">点按任意应用卡片左上角菜单可直接对该应用截图</string>
++    <string name="p8_lc_recents_share">卡片菜单显示「分享」</string>
++    <string name="p8_lc_recents_share_summary">点按任意应用卡片左上角菜单可直接分享该应用画面</string>
++    <string name="p8_lc_recents_lock">卡片菜单显示「锁定/解锁」</string>
++    <string name="p8_lc_recents_lock_summary">锁定后的应用标题栏显示锁图标，不会被上滑或「清除全部」关闭</string>
+ 
+     <!-- 桌面渲染与流畅度（仅保留桌面相关，移除无关显示分辨率/刷新率） -->
+     <string name="p8_launcher_wallpaper_zoom_title">壁纸缩放动画</string>
+diff --git a/res/values/p8_display_strings.xml b/res/values/p8_display_strings.xml
+index b78da61f3d2..fc44aec7270 100644
+--- a/res/values/p8_display_strings.xml
++++ b/res/values/p8_display_strings.xml
+@@ -178,11 +178,14 @@
+     <string name="p8_lc_recents_translucent">Translucent recents background</string>
+     <string name="p8_lc_recents_translucent_summary">Show translucent wallpaper behind recents; turn off for solid background</string>
+     <string name="p8_lc_recents_alpha">Recents background opacity</string>
+-    <string name="p8_lc_recents_clear_all">Show \"Clear all\" in bottom bar</string>
+-    <string name="p8_lc_recents_clear_all_summary">Pins Clear all to the bottom action bar; turn off to place it at the far right</string>
+-    <string name="p8_lc_recents_screenshot">Show Screenshot button</string>
+-    <string name="p8_lc_recents_share">Show Share button</string>
+-    <string name="p8_lc_recents_lock">Show Lock App button</string>
++    <string name="p8_lc_recents_clear_all">Show \"Clear all\" at bottom</string>
++    <string name="p8_lc_recents_clear_all_summary">Center the global Clear all pill at the bottom; turn off to place it at the far right</string>
++    <string name="p8_lc_recents_screenshot">Show Screenshot in card menu</string>
++    <string name="p8_lc_recents_screenshot_summary">Tap any task card header menu to capture that app directly</string>
++    <string name="p8_lc_recents_share">Show Share in card menu</string>
++    <string name="p8_lc_recents_share_summary">Tap any task card header menu to share that app snapshot</string>
++    <string name="p8_lc_recents_lock">Show Lock / Unlock in card menu</string>
++    <string name="p8_lc_recents_lock_summary">Locked apps show a lock badge on their card header and are protected from Clear all</string>
+ 
+     <!-- Desktop performance & rendering (strictly desktop-focused, no display resolution/refresh!) -->
+     <string name="p8_launcher_wallpaper_zoom_title">Wallpaper zoom animation</string>
+diff --git a/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+index 5715d07309b..869da1e4c40 100644
+--- a/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
++++ b/src/com/android/settings/p8/P8AutoHideHandleBarsPreferenceController.java
+@@ -1659,13 +1659,16 @@ public class P8AutoHideHandleBarsPreferenceController extends TogglePreferenceCo
+ 
+             addSpSwitch(context, screen, "pref_clearAllAsAction",
+                     R.string.p8_lc_recents_clear_all, R.string.p8_lc_recents_clear_all_summary,
+-                    false);
++                    true);
+             addSpSwitch(context, screen, "pref_recentsActionScreenshot",
+-                    R.string.p8_lc_recents_screenshot, 0, true);
++                    R.string.p8_lc_recents_screenshot, R.string.p8_lc_recents_screenshot_summary,
++                    true);
+             addSpSwitch(context, screen, "pref_recentsActionShare",
+-                    R.string.p8_lc_recents_share, 0, true);
++                    R.string.p8_lc_recents_share, R.string.p8_lc_recents_share_summary,
++                    true);
+             addSpSwitch(context, screen, "pref_lockedAsAction",
+-                    R.string.p8_lc_recents_lock, 0, false);
++                    R.string.p8_lc_recents_lock, R.string.p8_lc_recents_lock_summary,
++                    true);
+         }
+     }
+ }
+-- 
+2.53.0
+

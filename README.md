@@ -2,7 +2,8 @@
 
 联想 P8（`TB-8703F` APQ8053 Wi-Fi 版 / `TB-8703N` MSM8953 LTE 版，3 GB RAM / 16 GB eMMC，锁 Bootloader）的 **LineageOS 22.2（Android 15）** 完整可复现源码清单、上游补丁与构建/刷机/TWRP 补签脚本。
 
-基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build102）：
+基于 [DeclanShao](https://github.com/DeclanShao) 的 `TB-8703N`（`lineage-20.0`）设备树与内核适配迁移而来，主要特性（build103）：
+- **平板多任务原生卡片菜单交互升级（build103）**：针对平板 2×2 多宫格同屏多卡场景，将单应用操作「**分享**」与「**锁定 / 解锁**」原生集成至每张任务卡片左上角 `[ 应用名 ⌄ ]` 下拉菜单（联动「屏幕截图 / 分享 / 锁定」设置开关，直接精确作用于该张卡片对应应用），已锁定卡片标题栏实时显示 Material 锁图标且自动隐藏「清除」并免疫上滑与全局清除；多任务底部操作栏精简为单一居中全局「**清除全部**」胶囊（同时保留关闭/开启悬浮任务栏三层防遮挡排版）；同步更新「设置 → 最近任务界面」文案
 - **原生「壁纸与个性化」与桌面设置统一融合、28 种完整图标形状、最近任务全面修复与平板任务栏适配（build102）**：将桌面与主屏幕设置整合进原生 LineageOS「壁纸与个性化」（`packages/apps/ThemePicker`），设置首页仅保留单一「壁纸与个性化」入口，「主屏幕」标签页直接内置 9 组桌面设置入口；原生「形状」选择器修复默认圆形预览并实时同步系统 `config_icon_mask`（`pk2.c()` + `i53.e()`），整合全部 8 种系统覆盖层与 20 种 Lawnchair 内置形状（含精确苹果连续曲率 **iOS 风格**、**三星风格**、直角方形、圆柱、鹅蛋、六/八边形、菱形、四/七瓣曲奇、花朵、四叶草、猫耳等共 **28 种**，均有 6 图标实时预览）；彻底修复平板最近任务底部 4 枚快捷按钮（屏幕截图/分享/锁定/清除全部）不可见、半透明最近任务背景（`OverviewState.getWorkspaceScrimColor() → Ll10.E`）与异步 StackBlur 桌面壁纸模糊（自动授权 `OP_MANAGE_EXTERNAL_STORAGE`、0 逐帧 GPU 开销）；新增 `DeviceProfile.getOverviewActionsClaimedSpace()` 与 `OverviewActionsView.updateActionBarPosition()` 动态适配——关闭任务栏时按钮距底边 28 dp 且多任务网格上移居中保持匀称间距，开启平板悬浮任务栏时按钮自动抬升至任务栏上方 12 dp、任务网格同步上移实现三层零重叠，并补全 `createTaskbarRootLayout` / `removeTaskbarRootViewFromWindow` 使任务栏 `0 ↔ 1 ↔ 0` 热切换零 SystemUI 崩溃；移除显示设置中重复的小白条开关及冗余文案
 - **全系统性能优化：8 核心包 AOT 守护、相机懒加载 HAL、WMShell 零刷屏、GPU 下限校正与 3 GB 内存减负（build100）**：`p8_perf.sh`（v7）开机守护 8 个核心热路径包全量 `speed` AOT（`Lawnchair`/`SystemUI`/`Settings`/`Via`/`PinyinIME`/`Aperture`/`DocumentsUI`/`P8Performance`）、提高 `CachedAppOptimizer` 全量压缩阈值（24 MB / 12 MB delta）并一次性停用冗余常驻包 `seedvault`/`devicediagnostics`；`frameworks/base`（`ShellProtoLogGroup`）关闭 10 个高频 WMShell 组默认 logcat 拼接；切换 AOSP `android.hardware.camera.provider@2.4-service-lazy` + `ro.camera.enableLazyHal=true` 并移除开机强制拉起，实现相机 HAL 与 `mm-qcamera-daemon` 真按需懒加载（空闲省 43–56 MB RAM）；`p8_apq_trim.sh`（v4）补全禁用 Wi-Fi 机漏网的 7 个蜂窝/紧急广播包（LTE 8703N 不受影响）；`powerhint.json` 校正亮屏 GPU 默认下限为 320 MHz（档位 6）并去除 80 ms 抖动的 `DISPLAY_UPDATE_IMMINENT`（保留 `INTERACTION`/`LAUNCH`/`EXPENSIVE_RENDERING` 650 MHz 升频）。TB-8703F 默认均衡模式实测通知栏下拉掉帧 **25.60% → 13.27%**（p95 `105 → 65 ms`），90 Hz 主屏与抽屉滚动均 **0.00% jank**，Via 冷启动 **1,242 → 718–751 ms**，开机空闲 `MemAvailable` **1,519 MB / SwapUsed 0 KB**，0 P8 AVC
 - **原生系统设置全量替换桌面设置、手势修复、90 Hz 桌面深度流畅化与全系统验收（build99）**：将主屏幕布局、图标与主题、Dock 栏与任务栏、应用抽屉、隐藏应用、文件夹、资讯一览、桌面手势、最近任务与 JSON 备份恢复全部原生移植至「设置 → 桌面与主屏幕」（9 个 Material 3 子页 + `content://app.lawnchair.nightly.grid_control` 实时桥接），长按桌面直跳原生设置，`<component-override>` 隐藏多余抽屉图标；修复双击息屏 Binder 码错位（`0x3c → 0x3d`）、上下滑 48 dp 位移触发、应用抽屉透底重影、无 Lawnicons 时莫奈主题图标自动复位、Taskbar 重复窗口崩溃与 `0 ↔ 1 ↔ 0` 双向热切换，以及 APQ8053 Wi-Fi 版 `com.android.se` 每分钟 ANR 循环；默认关闭大屏悬浮 Taskbar（可热开关）回归 3 层纯硬件 SDE `DEVICE` 直出，叠加壁纸自动预旋转、壁纸缩放 0-IPC 短路、`Paint` 兼容性检查缓存、剥离 12 个热点类高频 `Log.d`、主桌面常驻 `/foreground` 8 核 + UIFirst UX、AOT `speed` 守卫与 GPU 650 MHz / 450 ms 提频；TB-8703F 真机实测主屏滑动掉帧 **0.33%**（p95 9 ms）、抽屉纯滚动 **0.30%**、抽屉开合 **2.85%**、最近任务 **6.73%**，0 崩溃、0 ANR
@@ -37,7 +38,7 @@
 | `vendor/lenovo/TB8703N` | [android_vendor_lenovo_TB8703N](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_TB8703N) |
 | `vendor/lenovo/msm8953-common` | [android_vendor_lenovo_msm8953-common](https://github.com/autumnshiu009-ship-it/android_vendor_lenovo_msm8953-common) |
 
-另有 51 个极简上游补丁（覆盖 16 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/lineage/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`packages/apps/ThemePicker`、`packages/modules/Permission`、`system/libhidl`、`vendor/lineage`）。
+另有 52 个极简上游补丁（覆盖 16 个仓库）位于本仓库 [`patches/`](patches/)（涉及 `build/blueprint`、`build/soong`、`device/qcom/sepolicy-legacy-um`、`frameworks/av`、`frameworks/base`、`frameworks/native`、`hardware/interfaces`、`hardware/lineage/interfaces`、`hardware/qcom-caf/msm8953/audio`、`hardware/qcom-caf/thermal-legacy-um`、`hardware/qcom/wlan`、`packages/apps/Settings`、`packages/apps/ThemePicker`、`packages/modules/Permission`、`system/libhidl`、`vendor/lineage`）。
 
 ---
 
@@ -53,7 +54,7 @@ curl -fsSL https://raw.githubusercontent.com/autumnshiu009-ship-it/local_manifes
 repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 ```
 
-### 2. 应用 51 个上游补丁
+### 2. 应用 52 个上游补丁
 ```bash
 git clone https://github.com/autumnshiu009-ship-it/local_manifests_lenovo_tb8703f.git /tmp/p8-manifest
 /tmp/p8-manifest/apply-patches.sh "$PWD"
