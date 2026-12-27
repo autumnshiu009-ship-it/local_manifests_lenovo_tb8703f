@@ -97,6 +97,34 @@ BOOT_SIG=/path/to/boot.sig ./scripts/p8-boot-artifacts.sh <tag> out/target/produ
 - `system`（2,236 MiB）写入 100%；`cache` 256 MiB 空白 ext4 写入并校验魔数 `0xEF53`；`misc` / `userdata` 引导头清空；刷后 GPT 与 `sbl1` 完整性校验通过并自动重启
 - **首次开机等待时间约 3 分钟**（实测自动重启后约 3 分钟 Windows 枚举到 `Lenovo TB-8703F` MTP 设备并进入 LineageOS 22.2 build96；慢的话建议按 5 分钟预留），成功进入系统，未卡 Lenovo Logo、未回退 TWRP
 - 说明：本次测试机原有 `vendor` 已为 832 MiB，未触发自动扩容分支；GPT 解析、旧小容量 `vendor` 扩展、槽位扩展到 128 及 1 MiB 对齐空隙等边界逻辑另行通过合成 GPT 测试验证
+- 注意：`scripts/p8-flash-9008-win.ps1` 自 build103 起已同步更新为 build103 镜像校验哈希（`vendor.img` / `vendor-8703f-patch.img` / `vendor-8703n-patch.img`，与 build103 线刷包内置版本逐字节一致）；build96 及更早线刷包请使用对应历史提交中的脚本
+
+## build103 发布包与校验（2026-12-26）
+
+| 发布包 | 大小 | 适用对象 |
+| --- | ---: | --- |
+| `P8-8703-LOS22.2-build103-卡刷包-TWRP升级.zip` | 1.11 GiB | **已刷过本系列的老用户**，TWRP 内保留数据升级（内含一步到位 ROM，已内置签名 boot） |
+| `P8-8703-LOS22.2-build103-线刷包-9008一键刷机.zip` | 1.16 GiB | **原厂 6.0 / 未扩容 / 变砖**机器全新刷入（会清空数据），内置 WHQL 9008 驱动、自动安全扩容 `vendor` 与 8703F/N 机型固件适配 |
+
+主要文件 SHA256：
+
+- **卡刷外层压缩包** `P8-8703-LOS22.2-build103-卡刷包-TWRP升级.zip`：
+  `70bbb848b2040c563c62a5074a3c912b6dd6e15801983e2b18b4ac3a0a4dffe0`
+- **9008 线刷外层压缩包** `P8-8703-LOS22.2-build103-线刷包-9008一键刷机.zip`：
+  `b368ab3a11e0fce9e70aad9e3a1ab922f8c97140dcd0580ec960fa139bb031dc`
+- `P8-8703-20261226-build103.zip`（卡刷包内一步到位 ROM，已内置原厂签名 boot 并以 `release-keys` 签名）：
+  `15782a7a910b7f51e7572e649fdedd42fc6503ba11924a9ace78e4895104d79d`
+- `boot-signed-103.img`（含原厂 1,320 B `boot.sig`，救援备用；较 build96 已更新 650 MHz 触控 GPU 提频）：
+  `5cd287a8ebb42d3e8a85e8c6976deb220986db1f0d85ef75e1fc6c52faf1ea1d`
+- `twrp-3.7.1_12-0-treble-signboot-signed.img`（配套签名 Treble TWRP）：
+  `474374eedc0686f920fa01a83f7163e4de9ace72efdc08f255c913b48d2f9dea`
+- 9008 线刷包内关键镜像（已通过 `e2fsck -fn` 与固件布局校验）：
+  - `images/system.img`：`b78821849a9bc9d57f5eedfdba64cc83306b765383c01028e806bd50dbb89f94`
+  - `images/vendor.img`：`2c2a3ee06cb094964eb4709e6f994681053250c907978fc62cf55da6363a261c`
+  - `images/vendor-8703f-patch.img`：`f3965a07a931449da442500c4faacfe9564bd3012f4c37ab072e5f817e6992e5`
+  - `images/vendor-8703n-patch.img`：`fdbe7f6742fe6ec1672f57c8129ee1f49eb32b864fca86a4159ccf5d63890eb5`
+
+完整更新说明见 [docs/build103-announcement.md](docs/build103-announcement.md)。
 
 ## 许可证
 本仓库内的脚本、清单与独立补丁采用 [Apache License 2.0](LICENSE) 发布；各上游项目补丁同时遵循其所属上游仓库原有许可证。

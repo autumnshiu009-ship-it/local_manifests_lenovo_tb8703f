@@ -33,10 +33,10 @@ $VENDOR_MIN_SECTS  = [uint64]1703936   # 832 MiB
 $MIN_USERDATA_SECT = [uint64]8388608   # 4.0 GiB safety floor
 $CACHE_IMG_SECTS   = [uint64]524288    # 256 MiB cache (65536 x 4 KiB ext4 blocks)
 $CACHE_IMG_SHA256  = "34cf61d1a0d89fb9e4f465cd6ac6adaf6ea8d0afc964630b1c072332c5668076"
-$VENDOR_IMG_SHA256 = "5d90571d7f7a9f8713102c90b083e0ffd3904d3a43befebc2d738fe41f1316b2"
+$VENDOR_IMG_SHA256 = "2c2a3ee06cb094964eb4709e6f994681053250c907978fc62cf55da6363a261c"
 $VENDOR_IMG_BLKS   = [uint32]212992   # 832 MiB / 4 KiB
-$VENDOR_PATCH_8703F_SHA256 = "f2a55980f4b80eacebd826909db63dd2833dbfd8b18c807f3e189388eb1d1d5d"
-$VENDOR_PATCH_8703N_SHA256 = "f71c192646288f2c623d95058bb522ae2baf701a52cfafbd6d663de09fbf0e46"
+$VENDOR_PATCH_8703F_SHA256 = "f3965a07a931449da442500c4faacfe9564bd3012f4c37ab072e5f817e6992e5"
+$VENDOR_PATCH_8703N_SHA256 = "fdbe7f6742fe6ec1672f57c8129ee1f49eb32b864fca86a4159ccf5d63890eb5"
 
 function Write-Info([string]$Msg) { Write-Host "[P8-9008] $Msg" -ForegroundColor Cyan }
 function Write-Ok([string]$Msg)   { Write-Host "[P8-9008] $Msg" -ForegroundColor Green }
@@ -3066,7 +3066,7 @@ try {
 
     Write-Ok ("已检测到 9008 设备: {0} ({1})" -f $targetPort.ComPort, $targetPort.Name)
     Write-Host ""
-    Write-Host "即将一键刷入 LineageOS 22.2 (build96) 完整系统：" -ForegroundColor Yellow
+    Write-Host "即将一键刷入 LineageOS 22.2 (build103) 完整系统：" -ForegroundColor Yellow
     Write-Host "  - 全新刷入（会清空平板用户数据，未扩容机器自动安全扩容，绝不触碰基带/引导）；"
     Write-Host "  - 整个过程约 2 分钟，期间请勿拔掉 USB 数据线；刷完自动重启进系统。"
     Write-Host ""
@@ -3256,7 +3256,7 @@ try {
 
     Write-Host ""
     Write-Host "=====================================================================" -ForegroundColor Green
-    Write-Host "   刷机全部完成！平板正在自动重启进入 LineageOS 22.2 (build96)" -ForegroundColor Green
+    Write-Host "   刷机全部完成！平板正在自动重启进入 LineageOS 22.2 (build103)" -ForegroundColor Green
     Write-Host "   首次开机将自动格式化加密 userdata 分区（cache 已预格式化），实测约需 3 分钟（慢的话 5 分钟），请耐心等待。" -ForegroundColor Green
     Write-Host "   若屏幕仍保持黑屏未自动重启，请直接拔掉数据线后长按电源键 10 秒开机。" -ForegroundColor Yellow
     Write-Host "=====================================================================" -ForegroundColor Green
